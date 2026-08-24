@@ -1,0 +1,25 @@
+# Dependencies
+node_modules/
+
+# Environment files (contain real secrets — never commit these)
+.env
+.env.local
+.env.*.local
+backend/.env
+frontend/.env.local
+
+# User-generated content (uploaded pptx, extracted slides, audio, rendered video)
+backend/uploads/
+
+# Build output
+frontend/dist/
+dist/
+
+# Logs
+*.log
+npm-debug.log*
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/
