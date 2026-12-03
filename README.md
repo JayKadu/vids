@@ -1,62 +1,241 @@
 # VidSync — Presentation to Video with Multilingual Voiceover
 
-Convert PowerPoint (.pptx) presentations into narrated MP4 videos with
-**English**, **Hindi (हिंदी)**, and **Marathi (मराठी)** voiceovers, edited in
-a full timeline-based studio. 100% free TTS — no API keys needed for voice
-generation.
+VidSync turns a PowerPoint deck (`.pptx`) into a narrated MP4 video. Each slide
+becomes a scene, its speaker notes become the narration script, and free neural
+text-to-speech reads that script aloud in **English**, **Hindi (हिंदी)** or
+**Marathi (मराठी)**. A browser-based studio lets you edit scripts, pick voices,
+add photos, music, captions and transitions, then render the final video with
+ffmpeg.
+
+> **TL;DR for new developers** — React (Vite) frontend talks to an Express API.
+> The API stores everything in MySQL via Sequelize, shells out to LibreOffice,
+> `edge-tts` and ffmpeg to do the heavy lifting, and writes all media to
+> `backend/uploads/`, which it serves statically. Long-running work (TTS, video
+> rendering) runs in the background and the frontend polls for status.
+
+---
+
+## Contents
+
+1. [Features](#features)
+2. [How it works](#how-it-works)
+3. [Tech stack](#tech-stack)
+4. [Data model](#data-model)
+5. [Project structure](#project-structure)
+6. [Getting started](#getting-started) (macOS · Docker · manual)
+7. [Configuration](#configuration)
+8. [Using the app](#using-the-app)
+9. [API reference](#api-reference)
+10. [Known gaps & gotchas](#known-gaps--gotchas)
+11. [Troubleshooting](#troubleshooting)
 
 ---
 
 ## Features
 
-- **PPTX → video pipeline** — upload a `.pptx`, get every slide extracted as
-  a PNG, narrate each one, and render a final MP4 with ffmpeg.
-- **Free multilingual TTS** — Microsoft Edge's neural voices via `edge-tts`,
-  no accounts or billing, for English, Hindi, and Marathi.
-- **AI script generation & translation** — Claude auto-generates English
-  narration from slide notes, and can translate it to Hindi/Marathi.
-- **Multi-track timeline editor** — a filmstrip video track and a per-slide
-  narration track with real decoded audio waveforms, a zoom control, and a
-  live playhead synced to playback.
-- **Photo overlays** — add any number of photos on top of a slide, drag to
-  move, resize from any of 8 handles, and adjust opacity — baked into the
-  rendered video.
-- **Slide transitions** — cut, fade, slide, zoom, wipe, or blur between
-  slides in the final export.
-- **Light/dark mode**, a collapsible tool panel (Voice / Script / Slides /
-  Photo / Export), and an admin panel for user/project management.
+| Area | What you get |
+| --- | --- |
+| **Import** | Upload a `.pptx` (up to 100 MB). Every slide is rendered to a PNG and speaker notes are extracted. |
+| **Scripts** | English narration is auto-generated from notes with Claude (if an API key is set), and can be auto-translated to Hindi/Marathi. Fully editable per slide, per language. |
+| **Voices** | Free Microsoft Edge neural voices via `edge-tts` — no account, no API key. Adjustable speed and pitch, with preview. |
+| **Editor** | Slide preview, multi-track timeline (filmstrip + narration waveforms), zoom, live playhead, play-through of all voiceovers. |
+| **Photo overlays** | Any number of photos per slide — drag to move, resize from 8 handles, adjust opacity. Baked into the export. |
+| **Export** | Transitions (cut, fade, slide, zoom, wipe, blur), aspect ratio (16:9, 9:16, 1:1), burned-in captions, background music with volume control, and one-click export of all three languages. |
+| **Accounts** | JWT auth, `customer` / `admin` roles, profile & password change, configurable inactivity timeout. |
+| **Admin panel** | Platform stats, user & project management, global settings, force-logout-all. |
+| **UX** | Light / dark / system theme, toast notifications, confirm dialogs, keyboard shortcuts, project search/filter/sort. |
 
 ---
 
-## Tech Stack
+## How it works
 
-| Layer      | Technology                                           |
-| ---------- | ----------------------------------------------------- |
-| Frontend   | React 18, Vite, TailwindCSS, Zustand                 |
-| Backend    | Node.js 18+, Express                                 |
-| Database   | MySQL 8 + Sequelize ORM                              |
-| TTS        | Microsoft Edge TTS via `edge-tts` — **free, no key** |
-| AI Scripts | Anthropic Claude API (auto-generate & translate)     |
-| Video      | ffmpeg                                               |
-| Images     | sharp (photo overlay processing)                     |
-| PPTX→PNG   | LibreOffice headless + ffmpeg                        |
+### Architecture
+
+```
+┌──────────────────────────┐   HTTP/JSON + JWT    ┌──────────────────────────────┐
+│  Frontend (React + Vite) │ ───────────────────▶ │  Backend (Express, :5001)    │
+│  :3000                   │ ◀─── poll status ─── │                              │
+│  Zustand stores          │                      │  controllers → services      │
+└──────────────────────────┘                      └──────┬───────────┬───────────┘
+            ▲                                            │           │ child processes
+            │  <img>/<audio>/<video> from /uploads       │           ▼
+            │                                            │   LibreOffice · edge-tts
+            └──────────── backend/uploads/ ◀─────────────┤   ffmpeg · python-pptx
+                         (pptx, slides, audio,           │
+                          overlays, music, videos)       ▼
+                                                   MySQL 8 (Sequelize)
+                                                   Anthropic API (optional)
+```
+
+### The pipeline, step by step
+
+1. **Create project → upload PPTX** (`POST /api/projects/:id/upload`)
+   - The project status becomes `processing`.
+   - `pptxService` converts PPTX → PDF with headless LibreOffice, then PDF → one
+     PNG per page. `python-pptx` pulls out the speaker notes.
+   - For every slide it creates a `Slide` row and an English `Script`. The
+     script is either Claude-generated from the notes (`scriptService`) or,
+     with no API key, the raw notes / a placeholder.
+   - The project status returns to `draft`, and the first slide becomes the thumbnail.
+   - ⚠️ This runs **inside the HTTP request**, so large decks keep the request
+     open until conversion is done (the UI shows "Converting slides…").
+
+2. **Edit scripts** (`PUT /api/scripts/:id`, `POST /api/scripts/:id/translate`)
+   - One `Script` per slide per language (`en`, `hi`, `mr`).
+
+3. **Generate voiceovers** (`POST /api/voiceovers/generate`)
+   - The API creates a `Voiceover` row with status `processing`, returns immediately,
+     and runs `edge-tts` in the background (`ttsService`).
+   - On success it stores the MP3 URL and duration, and **sets the slide's
+     duration to the audio length**, so slides stay as long as their narration.
+   - The frontend polls `GET /api/voiceovers/:id/status` every 2 s.
+
+4. **Render video** (`POST /api/videos/generate` or `/generate-all`)
+   - A `Video` row is created (`processing`, `progress` 0–100) and rendering
+     happens in the background in `videoService.renderVideo`:
+     1. Each slide → its own MP4 segment: slide image scaled onto the chosen
+        canvas, photo overlays and the caption band composited on top, and its
+        voiceover as audio.
+     2. Segments are joined, using ffmpeg `xfade` for transitions or plain concat for `cut`.
+     3. Background music, if present, is mixed underneath at the project's volume.
+   - Captions are drawn as PNG images with `sharp` (`captionService`) and laid
+     on top the same way as photo overlays, so this works with ffmpeg builds
+     that lack libass/freetype.
+   - The frontend polls `GET /api/videos/:id/status` every 3 s for progress.
+
+### Frontend at a glance
+
+- **Routing** (`App.jsx`): `/login`, `/register` (guest-only); `/`, `/editor/:id`,
+  `/profile`, `/admin` (need a token in `localStorage`).
+- **State**: Zustand. `editorStore` holds the project, slides, active slide,
+  selected language/voice, playback state, and video job. `themeStore` holds
+  light/dark mode. `toastStore` holds notifications and the confirm dialog.
+- **API client** (`services/api.js`): an Axios instance that attaches the JWT. On a
+  401 (other than a failed login) it clears the session and redirects to `/login`.
+- **Session** (`services/session.js`): records user activity and logs the user out
+  after `session_timeout_hours` (an admin setting, default 24 h) of inactivity, including across reloads.
+- **Styling**: Tailwind CSS with shared component classes (`btn-primary`,
+  `input`, `card`, `kbd`, `skeleton` …) in `src/index.css`. Dark mode is
+  class-based (`.dark` on `<html>`).
 
 ---
 
-## macOS Setup (one command)
+## Tech stack
+
+| Layer      | Technology |
+| ---------- | ---------- |
+| Frontend   | React 18, Vite 5, Tailwind CSS 3, Zustand, React Router 6, Axios |
+| Backend    | Node.js 18+, Express 4, Multer (uploads), JWT + bcrypt |
+| Database   | MySQL 8 + Sequelize 6 |
+| TTS        | Microsoft Edge TTS via `edge-tts` (Python) — **free, no key**; `gtts` fallback |
+| AI scripts | Anthropic Claude API (optional — auto-generate & translate) |
+| Video      | ffmpeg (`xfade` transitions, overlay compositing, audio mixing) |
+| Images     | sharp (photo overlays, caption bands) |
+| PPTX → PNG | LibreOffice headless → PDF → PNG; `python-pptx` for notes |
+| Deploy     | Docker Compose (MySQL + backend + nginx-served frontend) |
+
+---
+
+## Data model
+
+```
+User ─┬─< Project ─┬─< Slide ─┬─< Script ──< Voiceover
+      │            │          └─< SlideOverlay
+      │            └─< Video
+Setting (global key/value)      Voice (seeded voice catalogue)
+```
+
+| Table | Key columns | Notes |
+| --- | --- | --- |
+| `users` | `name`, `email`, `password_hash`, `role` (`customer`/`admin`), `avatar_url`, `last_active` | |
+| `projects` | `user_id`, `title`, `status` (`draft`/`processing`/`ready`/`error`), `total_slides`, `thumbnail_url`, `pptx_url`, `background_music_url`, `background_music_volume` | |
+| `slides` | `project_id`, `slide_index`, `image_url`, `duration_seconds`, `notes` | Duration is synced to its voiceover length. |
+| `slide_overlays` | `slide_id`, `image_url`, `x`, `y`, `width`, `height`, `opacity`, `z_index` | Position/size are **fractions (0–1)** of the slide, so they work at any resolution. |
+| `scripts` | `slide_id`, `language` (`en`/`hi`/`mr`), `text`, `is_auto_generated` | |
+| `voiceovers` | `script_id`, `voice_name` (e.g. `hi-IN-SwaraNeural`), `audio_url`, `duration_seconds`, `speed`, `pitch`, `status` | The latest `ready` row per script is the one used. |
+| `videos` | `project_id`, `language`, `transition`, `resolution`, `captions`, `status`, `progress`, `video_url`, `file_size_mb` | |
+| `voices` | `voice_id`, `language`, `gender`, `style` | Seeded by `schema.sql`. |
+| `settings` | `key_name`, `value` | e.g. `session_timeout_hours`. |
+
+---
+
+## Project structure
+
+```
+files/
+├── README.md
+├── setup-mac.sh                ← one-command macOS setup
+├── docker-compose.yml          MySQL + backend + frontend
+├── .env.example                template for backend/.env and Docker .env
+├── database/
+│   ├── schema.sql              full schema + seed voices (fresh installs)
+│   └── add_*.sql / fix_*.sql   incremental migrations for older databases
+├── backend/
+│   ├── Dockerfile              includes LibreOffice, ffmpeg, Python TTS
+│   ├── uploads/                ALL generated media (gitignored)
+│   │   ├── pptx/  slides/  audio/  overlays/  music/  videos/
+│   └── src/
+│       ├── index.js            Express app: middleware, multer, every route
+│       ├── config/database.js  Sequelize connection
+│       ├── models/index.js     all models + associations
+│       ├── controllers/
+│       │   ├── authController.js        register, login, me, change password
+│       │   ├── projectController.js     CRUD, PPTX upload, background music
+│       │   ├── slideController.js       photo overlays
+│       │   ├── voiceoverController.js   scripts, voices, TTS, video rendering
+│       │   └── adminController.js       stats, users, projects
+│       └── services/
+│           ├── pptxService.js      PPTX → PDF → PNG, notes extraction
+│           ├── scriptService.js    Claude script generation & translation
+│           ├── ttsService.js       edge-tts wrapper + duration probe
+│           ├── videoService.js     segment render, overlays, xfade, music mix
+│           ├── captionService.js   caption band PNGs via sharp
+│           ├── settingsService.js  read/write `settings` table
+│           └── transitionService.js  (legacy — not used by videoService)
+└── frontend/
+    ├── Dockerfile, nginx.conf  production build served by nginx
+    ├── index.html, public/favicon.svg
+    └── src/
+        ├── App.jsx             routes, auth guards, session resume, <Toaster/>
+        ├── index.css           theme variables + Tailwind component classes
+        ├── pages/
+        │   ├── Login.jsx / Register.jsx   built on components/AuthLayout
+        │   ├── Dashboard.jsx              project grid, stats, search, new-project modal
+        │   ├── Editor.jsx                 the studio: preview, timeline, tool panel
+        │   ├── BulkExport.jsx             Export tab: music, all-language export
+        │   ├── TransitionPicker.jsx / ResolutionPicker.jsx
+        │   ├── Profile.jsx
+        │   └── Admin.jsx
+        ├── components/
+        │   ├── AuthLayout.jsx         split-screen auth shell, Logo, PasswordInput
+        │   ├── Toaster.jsx            toasts + confirm dialog
+        │   ├── Voice/VoicePanel.jsx   language, voice, speed/pitch, generate
+        │   ├── Script/ScriptEditor.jsx per-language editor + translate
+        │   ├── Waveform.jsx           decodes audio, draws peaks
+        │   └── ThemeToggle.jsx
+        ├── services/api.js, session.js
+        └── store/editorStore.js, themeStore.js, toastStore.js
+```
+
+> The `pptxService.js`, `ttsService.js`, `videoService.js`, `vite.config.js` and
+> `create-structure.sh` files in the **repo root** are older scaffolding copies.
+> The live code is under `backend/src/services/` and `frontend/`.
+
+---
+
+## Getting started
+
+### Option A — macOS, one command
 
 ```bash
 bash setup-mac.sh
 ```
 
-This script auto-detects Apple Silicon vs Intel, installs all dependencies via
-Homebrew, sets up the database, and verifies TTS is working. Run it once after
-cloning.
-
-### What it installs
+Detects Apple Silicon vs Intel, installs everything via Homebrew, creates the
+database, and checks that TTS works. Run it once after cloning.
 
 | Tool        | How                               | Why                         |
-| ----------- | ---------------------------------- | ---------------------------- |
+| ----------- | --------------------------------- | --------------------------- |
 | Homebrew    | from brew.sh (if missing)         | macOS package manager       |
 | Node.js     | `brew install node`               | backend + frontend          |
 | Python 3    | `brew install python3`            | TTS + slide note extraction |
@@ -67,238 +246,230 @@ cloning.
 | gtts        | `pip3 install gtts`               | TTS fallback                |
 | python-pptx | `pip3 install python-pptx`        | extract slide notes         |
 
-### Manual install (if you prefer step-by-step)
+### Option B — Docker
+
+No local Node/MySQL/LibreOffice needed. Requires
+[Docker Desktop](https://www.docker.com/products/docker-desktop/).
 
 ```bash
-# 1. Install Homebrew
-/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+cp .env.example .env
+# edit .env — set a real DB_PASSWORD, JWT_SECRET and (optionally) ANTHROPIC_API_KEY
+docker compose up -d --build
+```
 
-# 2. Install tools
+- Frontend → **http://localhost:3000** · Backend → **http://localhost:5001**
+- MySQL data lives in a named volume; `database/schema.sql` seeds itself on first boot.
+- `backend/uploads/` is bind-mounted, so media survives `docker compose down`.
+
+```bash
+docker compose logs -f backend    # tail logs
+docker compose down               # stop (keeps data)
+docker compose down -v            # stop and wipe the database too
+```
+
+> **Deploying beyond localhost:** `BASE_URL`, `FRONTEND_URL` and `VITE_API_URL`
+> must be URLs your users' *browsers* can reach (not Docker service names). Set
+> them in `.env` before building.
+> The backend image is ~2 GB because it bundles LibreOffice. That's expected.
+
+### Option C — Manual
+
+```bash
+# 1. Tools
 brew install node python3 ffmpeg mysql
 brew install --cask libreoffice
 brew services start mysql
-
-# 3. Install Python packages (free TTS — no API key)
 pip3 install edge-tts gtts python-pptx
 
-# 4. Test Hindi TTS works
+# 2. Sanity-check Hindi TTS
 edge-tts --voice "hi-IN-SwaraNeural" --text "नमस्ते" --write-media test.mp3
 
-# 5. Install project dependencies
-cd backend  && npm install
+# 3. Database
+mysql -u root -p < database/schema.sql
+
+# 4. Dependencies
+cd backend  && npm install && cp ../.env.example .env   # then edit .env
 cd ../frontend && npm install
+
+# 5. Run (two terminals)
+cd backend  && npm run dev      # http://localhost:5001
+cd frontend && npm run dev      # http://localhost:3000
 ```
+
+**Upgrading an existing database:** apply only the migrations you're missing,
+for example `mysql -u root -p vids < database/add_project_music.sql`. Each file is named
+after what it adds and is meant to be run once.
+
+**Making yourself an admin:** register normally, then
+`UPDATE users SET role='admin' WHERE email='you@example.com';`
 
 ---
 
 ## Configuration
 
-```bash
-cd backend
-cp ../.env.example .env
-```
+`backend/.env` (copied from `.env.example`):
 
-Then edit `backend/.env` — the two values you must change:
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `PORT` | `5001` | API port |
+| `DB_HOST` / `DB_PORT` / `DB_NAME` / `DB_USER` / `DB_PASSWORD` | `localhost` / `3306` / `vids` / `root` / — | MySQL connection. **Set `DB_PASSWORD`.** |
+| `JWT_SECRET` | — | **Change this** to a long random string. |
+| `JWT_EXPIRES_IN` | `7d` | Token lifetime |
+| `UPLOADS_DIR`, `SLIDES_DIR`, `AUDIO_DIR`, `VIDEOS_DIR` | `./uploads/...` | Where media is written |
+| `BASE_URL` | `http://localhost:5001` | Prefix for every media URL stored in the DB |
+| `FRONTEND_URL` | `http://localhost:3000` | CORS origin |
+| `ANTHROPIC_API_KEY` | — | Optional. Enables AI script generation & translation. |
 
-```env
-DB_PASSWORD=your_mysql_root_password
-ANTHROPIC_API_KEY=your_key_here    # only needed for auto-script generation
-```
+`frontend/.env.local`: `VITE_API_URL=http://localhost:5001/api`.
+In development, Vite also proxies `/api` and `/uploads` to the backend (`frontend/vite.config.js`).
 
-Everything else (ffmpeg path, LibreOffice path, Python path) is **auto-detected**
-from standard Homebrew locations for both Apple Silicon and Intel Macs.
+ffmpeg, LibreOffice and `edge-tts` paths are auto-detected from the standard
+Homebrew locations on both Apple Silicon and Intel.
 
-> `.env` (and `frontend/.env.local`) hold real secrets and are gitignored —
-> never commit them. `.env.example` is the safe, placeholder-only template.
-
----
-
-## Database setup
-
-```bash
-mysql -u root -p < database/schema.sql
-```
-
-This creates the `vids` database, all tables, and seeds the built-in TTS
-voices. If you're picking up an existing database that predates a feature,
-apply the relevant migration file from `database/` (e.g.
-`mysql -u root -p < database/add_slide_overlays_table.sql`) — each one is
-named for what it adds and is safe to run once.
+> `.env` files contain secrets and are gitignored. Never commit them.
 
 ---
 
-## Running the project
+## Using the app
 
-Open two terminal tabs:
-
-```bash
-# Tab 1 — Backend  (http://localhost:5001)
-cd backend
-npm run dev
-
-# Tab 2 — Frontend  (http://localhost:3000)
-cd frontend
-npm run dev
+```
+1. Register / sign in
+2. Dashboard → "New project" → drop in a .pptx (the title is filled in from the file name)
+3. Wait for slides to convert → you land in the Editor
+4. For each language you need:
+   a. Script tab  → review/edit, or "Auto-translate from English"
+   b. Voice tab   → pick a voice, tweak speed/pitch, "Generate All Slides"
+5. Optional: Photo tab (overlays), Export tab (music, transition, aspect ratio, captions)
+6. "Generate Video" (current language) or export all languages → download MP4
 ```
 
-Then open **http://localhost:3000** in your browser.
+### Keyboard shortcuts
+
+| Where | Key | Action |
+| --- | --- | --- |
+| Dashboard | `N` | New project |
+| Dashboard | `/` | Focus search (`Esc` clears) |
+| Editor | `Space` | Play / stop narration from the current slide |
+| Editor | `←` / `→` | Previous / next slide |
+| Editor | `Home` / `End` | First / last slide |
+| Dialogs | `Esc` | Close |
+
+Shortcuts are ignored while you're typing in an input or script box.
+
+### Free TTS voices
+
+| Language | Voice ID            | Gender |
+| -------- | ------------------- | ------ |
+| Hindi    | hi-IN-SwaraNeural   | Female |
+| Hindi    | hi-IN-MadhurNeural  | Male   |
+| Marathi  | mr-IN-AarohiNeural  | Female |
+| Marathi  | mr-IN-ManoharNeural | Male   |
+| English  | en-IN-NeerjaNeural  | Female |
+| English  | en-IN-PrabhatNeural | Male   |
+
+Run `edge-tts --list-voices` to see all 400+ voices.
 
 ---
 
-## Workflow
+## API reference
 
-```
-1. Register / Login
-2. Dashboard → "New Project" → enter title → upload a .pptx file
-3. System extracts all slides as PNG images
-4. English scripts are auto-generated via Claude AI (from slide notes)
-5. In the Editor:
-   a. Select a slide in the timeline (filmstrip on top, narration
-      waveforms below — drag the zoom slider to see more detail)
-   b. Voice tab → pick language (English / हिंदी / मराठी) and a voice
-   c. Script tab → review/edit the text, or hit "Auto-translate from English"
-   d. Click "Generate Voiceover" — edge-tts runs locally, ~2–5 sec per slide
-   e. Photo tab → optionally add photos on top of a slide, drag/resize/adjust
-      opacity
-   f. Export tab → pick a transition style
-   g. Repeat b–e for each slide
-6. Click "Generate Video" → ffmpeg stitches everything into an MP4
-7. Download and share
-```
+All endpoints are under `/api` and need `Authorization: Bearer <token>` unless marked public.
+Responses are shaped `{ success, data | message }`.
 
----
-
-## Free TTS Voices
-
-No accounts, no API keys, no billing. `edge-tts` uses Microsoft Edge's neural
-voices (the same engine as Edge "Read Aloud").
-
-| Language | Voice ID            | Gender | Quality    |
-| -------- | -------------------- | ------ | ----------- |
-| Hindi    | hi-IN-SwaraNeural   | Female | ⭐⭐⭐⭐⭐ |
-| Hindi    | hi-IN-MadhurNeural  | Male   | ⭐⭐⭐⭐⭐ |
-| Marathi  | mr-IN-AarohiNeural  | Female | ⭐⭐⭐⭐⭐ |
-| Marathi  | mr-IN-ManoharNeural | Male   | ⭐⭐⭐⭐⭐ |
-| English  | en-IN-NeerjaNeural  | Female | ⭐⭐⭐⭐⭐ |
-| English  | en-IN-PrabhatNeural | Male   | ⭐⭐⭐⭐⭐ |
-
-```bash
-# See all 400+ available voices
-edge-tts --list-voices
-```
-
----
-
-## Project Structure
-
-```
-vidsync/
-├── setup-mac.sh                  ← run this first on macOS
-├── .env.example                  copy → backend/.env, fill in real values
-├── database/
-│   ├── schema.sql                Full schema + seed voices (fresh installs)
-│   └── add_*.sql / fix_*.sql     Incremental migrations, apply as needed
-├── backend/
-│   ├── package.json
-│   └── src/
-│       ├── index.js              Express app + all routes
-│       ├── config/
-│       │   └── database.js       Sequelize/MySQL connection
-│       ├── models/
-│       │   └── index.js          All models + associations
-│       ├── controllers/
-│       │   ├── authController.js
-│       │   ├── projectController.js
-│       │   ├── voiceoverController.js   scripts, TTS, video generation
-│       │   ├── slideController.js       photo overlays
-│       │   └── adminController.js
-│       └── services/
-│           ├── pptxService.js    PPTX → PNG (LibreOffice + ffmpeg)
-│           ├── ttsService.js     edge-tts free voiceover
-│           ├── videoService.js   ffmpeg video rendering + overlay compositing
-│           ├── scriptService.js  Claude AI script generation
-│           └── transitionService.js
-└── frontend/
-    ├── package.json
-    └── src/
-        ├── App.jsx
-        ├── pages/
-        │   ├── Dashboard.jsx     project list + upload
-        │   ├── Editor.jsx        main studio — preview, timeline, tool panel
-        │   ├── Admin.jsx
-        │   ├── Profile.jsx
-        │   └── Login.jsx / Register.jsx
-        ├── components/
-        │   ├── Voice/VoicePanel.jsx      language + voice + speed/pitch
-        │   ├── Script/ScriptEditor.jsx   per-language text editor
-        │   ├── Waveform.jsx              decodes + draws real audio peaks
-        │   └── ThemeToggle.jsx
-        ├── services/api.js       Axios API client
-        └── store/                Zustand global state (editor, theme)
-```
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| **Auth** | | |
+| POST | `/auth/register` | Register (public) |
+| POST | `/auth/login` | Login → JWT (public) |
+| GET | `/auth/me` | Current user |
+| PUT | `/auth/password` | Change password |
+| **Projects** | | |
+| GET / POST | `/projects` | List / create |
+| GET / DELETE | `/projects/:id` | Project with slides, scripts, voiceovers, overlays / delete |
+| POST | `/projects/:id/upload` | Upload `.pptx` (multipart `file`) |
+| POST / PUT / DELETE | `/projects/:id/music` | Upload / set volume / remove background music |
+| **Slides & overlays** | | |
+| GET | `/slides/:id` | Single slide |
+| POST | `/slides/:id/overlays` | Add photo overlay (multipart `file`) |
+| PUT / DELETE | `/overlays/:id` | Move/resize/opacity / remove |
+| **Scripts & voices** | | |
+| POST | `/scripts` | Create a script for a slide + language |
+| PUT | `/scripts/:id` | Update text |
+| POST | `/scripts/:id/translate` | Translate EN → `hi` / `mr` |
+| GET | `/voices?language=hi` | Voice list |
+| POST | `/voices/preview` | Short preview clip |
+| **Voiceovers** | | |
+| POST | `/voiceovers/generate` | Start TTS → `{ voiceoverId }` |
+| GET | `/voiceovers/:id/status` | Poll |
+| **Videos** | | |
+| POST | `/videos/generate` | Render one language |
+| POST | `/videos/generate-all` | Render en + hi + mr |
+| GET | `/videos/project/:projectId` | All videos for a project |
+| GET | `/videos/:id/status` | Poll progress |
+| **Admin** (role `admin`) | | |
+| GET | `/admin/stats` | Platform stats |
+| GET / POST | `/admin/users` | List / create users |
+| GET / PUT / DELETE | `/admin/users/:id…` | Inspect, change role, delete |
+| GET / DELETE | `/admin/projects…` | List / delete any project |
+| POST | `/admin/force-logout-all` | Invalidate every session |
+| GET / PUT | `/admin/settings[/:key]` | Global settings |
+| **Public** | | |
+| GET | `/settings/session-timeout` | Inactivity timeout in hours |
+| GET | `/health` (no `/api` prefix) | Health check |
 
 ---
 
-## API Reference
+## Known gaps & gotchas
 
-| Method | Endpoint                        | Auth | Description                     |
-| ------ | -------------------------------- | ---- | -------------------------------- |
-| POST   | /api/auth/register               | ✗    | Register                        |
-| POST   | /api/auth/login                  | ✗    | Login → JWT token               |
-| GET    | /api/auth/me                     | ✓    | Current user                    |
-| GET    | /api/projects                    | ✓    | List all projects               |
-| POST   | /api/projects                    | ✓    | Create project                  |
-| GET    | /api/projects/:id                | ✓    | Project + slides + scripts      |
-| POST   | /api/projects/:id/upload         | ✓    | Upload .pptx                    |
-| PUT    | /api/scripts/:id                 | ✓    | Save edited script              |
-| POST   | /api/scripts/:id/translate       | ✓    | Auto-translate EN → HI / MR     |
-| GET    | /api/voices?language=hi          | ✓    | List available voices           |
-| POST   | /api/voiceovers/generate         | ✓    | Generate TTS audio              |
-| GET    | /api/voiceovers/:id/status       | ✓    | Poll voiceover status           |
-| POST   | /api/slides/:id/overlays         | ✓    | Add a photo overlay to a slide  |
-| PUT    | /api/overlays/:id                | ✓    | Adjust a photo's position/size  |
-| DELETE | /api/overlays/:id                | ✓    | Remove a photo overlay          |
-| POST   | /api/videos/generate             | ✓    | Render final MP4                |
-| POST   | /api/videos/generate-all         | ✓    | Render all 3 languages at once  |
-| GET    | /api/videos/:id/status           | ✓    | Poll video progress             |
+- **Background jobs live in memory.** TTS and rendering are un-awaited promises
+  inside the API process. If the server restarts mid-job, the row stays
+  `processing` forever. `bull` is in `package.json` but not wired up yet; it's
+  the natural next step.
+- **PPTX conversion is synchronous.** Very large decks can hit proxy or nginx
+  timeouts. Moving it to a background job with status polling would fix this.
+- **Project `status`** is only set by the upload flow (`processing` → `draft`).
+  Nothing currently marks a project `ready` after a video is rendered, and a
+  failed upload leaves the project stuck on `processing` (the error path doesn't
+  reset it to `error`).
+- `npm run db:migrate` / `db:seed` point to `src/scripts/`, which doesn't exist.
+  Use the SQL files in `database/` instead.
+- `.ppt` (the old binary format) isn't supported. Re-save the deck as `.pptx`.
+- Media URLs are stored as absolute URLs built from `BASE_URL`, so changing it
+  later leaves old rows pointing at the old host.
 
 ---
 
-## Troubleshooting on macOS
+## Troubleshooting
 
 **"command not found: edge-tts"**
 
 ```bash
-# Apple Silicon
-export PATH="/opt/homebrew/bin:$PATH"
-# Intel
-export PATH="/usr/local/bin:$PATH"
-# Or reinstall:
+export PATH="/opt/homebrew/bin:$PATH"   # Apple Silicon
+export PATH="/usr/local/bin:$PATH"      # Intel
 pip3 install --force-reinstall edge-tts
 ```
 
 **"LibreOffice failed to produce a PDF"**
 
 ```bash
-# Verify LibreOffice is installed
-ls /Applications/LibreOffice.app
-# If missing:
-brew install --cask libreoffice
+ls /Applications/LibreOffice.app || brew install --cask libreoffice
 ```
 
 **"MySQL connection refused"**
 
 ```bash
 brew services start mysql
-# Check status:
 brew services list | grep mysql
 ```
 
-**Apple Silicon (M1/M2/M3) — Homebrew not on PATH after install**
-Add to your `~/.zshrc`:
+**Login page says "Can't reach the server"**: the backend isn't running on
+`:5001`, or `VITE_API_URL` points somewhere else.
+
+**A voiceover or video is stuck on "processing"**: the backend probably
+restarted mid-job (see Known gaps). Generate it again.
+
+**Apple Silicon: Homebrew not on PATH after install.** Add this to `~/.zshrc`:
 
 ```bash
 eval "$(/opt/homebrew/bin/brew shellenv)"
 ```
-
-Then: `source ~/.zshrc`

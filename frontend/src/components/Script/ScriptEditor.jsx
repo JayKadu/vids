@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import useEditorStore from "../../store/editorStore";
 import { scriptsAPI } from "../../services/api";
 import api from "../../services/api";
+import { toast } from "../../store/toastStore";
 
 const LANG_LABELS = { en: "English", hi: "हिंदी", mr: "मराठी" };
 
@@ -54,7 +55,7 @@ export default function ScriptEditor() {
   async function handleSave() {
     const text = getText(activeTab);
     if (!text.trim()) {
-      alert("Script text cannot be empty.");
+      toast.info("Script text cannot be empty.");
       return;
     }
 
@@ -97,7 +98,7 @@ export default function ScriptEditor() {
       setSavedTab(activeTab);
       setTimeout(() => setSavedTab(null), 2000);
     } catch (err) {
-      alert("Save failed: " + (err.response?.data?.message || err.message));
+      toast.error("Save failed: " + (err.response?.data?.message || err.message));
     } finally {
       setSaving(false);
     }
@@ -109,7 +110,7 @@ export default function ScriptEditor() {
     const enText = getText("en");
 
     if (!enText.trim()) {
-      alert("Please write and save an English script first.");
+      toast.info("Please write and save an English script first.");
       return;
     }
 
@@ -133,7 +134,7 @@ export default function ScriptEditor() {
         enScript;
 
       if (!savedEn?.id) {
-        alert("Please save the English script first before translating.");
+        toast.info("Please save the English script first before translating.");
         return;
       }
 
@@ -144,7 +145,7 @@ export default function ScriptEditor() {
       setPendingScript(activeSlide.id, targetLang, translated);
       setActiveTab(targetLang);
     } catch (err) {
-      alert(
+      toast.error(
         "Translation failed: " + (err.response?.data?.message || err.message),
       );
     } finally {

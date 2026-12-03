@@ -36,6 +36,8 @@ const Project = sequelize.define(
       type: DataTypes.ENUM("draft", "processing", "ready", "error"),
       defaultValue: "draft",
     },
+    background_music_url: { type: DataTypes.STRING(500) },
+    background_music_volume: { type: DataTypes.FLOAT, defaultValue: 0.15 },
   },
   { tableName: "projects", ...TIMESTAMPS },
 );
@@ -126,6 +128,8 @@ const Video = sequelize.define(
     project_id: { type: DataTypes.INTEGER, allowNull: false },
     language: { type: DataTypes.ENUM("en", "hi", "mr"), allowNull: false },
     transition: { type: DataTypes.STRING(20), defaultValue: "fade" },
+    resolution: { type: DataTypes.STRING(10), defaultValue: "16:9" },
+    captions: { type: DataTypes.BOOLEAN, defaultValue: false },
     video_url: { type: DataTypes.STRING(500) },
     file_size_mb: { type: DataTypes.FLOAT },
     duration_seconds: { type: DataTypes.FLOAT },

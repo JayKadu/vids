@@ -5,11 +5,26 @@ CREATE TABLE IF NOT EXISTS users (
   id            INT AUTO_INCREMENT PRIMARY KEY,
   name          VARCHAR(100) NOT NULL,
   email         VARCHAR(150) NOT NULL UNIQUE,
+  role          ENUM('customer', 'admin') NOT NULL DEFAULT 'customer',
   password_hash VARCHAR(255) NOT NULL,
   avatar_url    VARCHAR(500),
+  last_active   TIMESTAMP NULL DEFAULT NULL,
   created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   updated_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 );
+
+-- Key-value store for admin-configurable settings (e.g. session timeout)
+CREATE TABLE IF NOT EXISTS settings (
+  id          INT AUTO_INCREMENT PRIMARY KEY,
+  key_name    VARCHAR(100) NOT NULL UNIQUE,
+  value       TEXT NOT NULL,
+  description TEXT,
+  updated_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+);
+
+INSERT INTO settings (key_name, value, description)
+VALUES ('session_timeout_hours', '24', 'How many hours before users are automatically logged out')
+ON DUPLICATE KEY UPDATE value = value;
 
 CREATE TABLE IF NOT EXISTS projects (
   id              INT AUTO_INCREMENT PRIMARY KEY,
@@ -21,6 +36,8 @@ CREATE TABLE IF NOT EXISTS projects (
   total_slides    INT DEFAULT 0,
   total_duration  INT DEFAULT 0,
   status          ENUM('draft','processing','ready','error') DEFAULT 'draft',
+  background_music_url    VARCHAR(500),
+  background_music_volume FLOAT NOT NULL DEFAULT 0.15,
   created_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   updated_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -81,7 +98,8 @@ CREATE TABLE IF NOT EXISTS voices (
 CREATE TABLE IF NOT EXISTS voiceovers (
   id                INT AUTO_INCREMENT PRIMARY KEY,
   script_id         INT NOT NULL,
-  voice_id          INT NOT NULL,
+  voice_id          INT NULL,
+  voice_name        VARCHAR(150) NULL,
   audio_url         VARCHAR(500),
   duration_seconds  FLOAT,
   speed             FLOAT DEFAULT 1.0,
@@ -97,6 +115,9 @@ CREATE TABLE IF NOT EXISTS videos (
   id                INT AUTO_INCREMENT PRIMARY KEY,
   project_id        INT NOT NULL,
   language          ENUM('en','hi','mr') NOT NULL,
+  transition        VARCHAR(20) NOT NULL DEFAULT 'fade',
+  resolution        VARCHAR(10) NOT NULL DEFAULT '16:9',
+  captions          BOOLEAN NOT NULL DEFAULT FALSE,
   video_url         VARCHAR(500),
   file_size_mb      FLOAT,
   duration_seconds  FLOAT,

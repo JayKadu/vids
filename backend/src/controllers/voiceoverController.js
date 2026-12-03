@@ -4,7 +4,7 @@ const {
   listVoices: listVoicesStatic,
 } = require("../services/ttsService");
 const { translateScript } = require("../services/scriptService");
-const { renderVideo } = require("../services/videoService");
+const { renderVideo, RESOLUTIONS } = require("../services/videoService");
 
 // ─── Scripts ──────────────────────────────────────────────────────────────────
 
@@ -192,7 +192,19 @@ async function fetchOverlaysBySlideId(sequelize, slideIds) {
 
 async function generateVideoHandler(req, res) {
   try {
-    const { projectId, language, transition = "none" } = req.body;
+    const {
+      projectId,
+      language,
+      transition = "none",
+      resolution = "16:9",
+      captions = false,
+    } = req.body;
+    if (!RESOLUTIONS[resolution]) {
+      return res.status(400).json({
+        success: false,
+        message: `Invalid resolution. Choose one of: ${Object.keys(RESOLUTIONS).join(", ")}`,
+      });
+    }
 
     // Use raw SQL to get slides + voiceovers in correct order
     // This avoids Sequelize association ordering bugs
@@ -200,7 +212,8 @@ async function generateVideoHandler(req, res) {
 
     // Verify project belongs to user
     const [projectRow] = await sequelize.query(
-      "SELECT id, status FROM projects WHERE id = ? AND user_id = ? LIMIT 1",
+      `SELECT id, status, background_music_url, background_music_volume
+       FROM projects WHERE id = ? AND user_id = ? LIMIT 1`,
       {
         replacements: [projectId, req.user.id],
         type: sequelize.QueryTypes.SELECT,
@@ -259,6 +272,8 @@ async function generateVideoHandler(req, res) {
       project_id: projectId,
       language,
       transition,
+      resolution,
+      captions: !!captions,
       status: "processing",
       progress: 0,
     });
@@ -269,6 +284,7 @@ async function generateVideoHandler(req, res) {
       audioPath: s.audio_url,
       durationSeconds: s.audio_duration || s.duration_seconds || 5,
       overlays: overlaysBySlideId[s.id] || [],
+      captionText: s.script_text,
     }));
 
     // Kick off async render
@@ -276,6 +292,10 @@ async function generateVideoHandler(req, res) {
       projectId,
       language,
       transition,
+      resolution,
+      captions: !!captions,
+      musicPath: projectRow.background_music_url,
+      musicVolume: projectRow.background_music_volume,
       slides: slideRenderData,
       onProgress: async (pct) => {
         await Video.update({ progress: pct }, { where: { id: video.id } });
@@ -321,13 +341,25 @@ async function getVideoStatus(req, res) {
 // ── POST /api/videos/generate-all ─────────────────────────────────────────────
 async function generateAllVideosHandler(req, res) {
   try {
-    const { projectId, transition = "none" } = req.body;
+    const {
+      projectId,
+      transition = "none",
+      resolution = "16:9",
+      captions = false,
+    } = req.body;
+    if (!RESOLUTIONS[resolution]) {
+      return res.status(400).json({
+        success: false,
+        message: `Invalid resolution. Choose one of: ${Object.keys(RESOLUTIONS).join(", ")}`,
+      });
+    }
     const LANGUAGES = ["en", "hi", "mr"];
     const { sequelize } = require("../config/database");
 
     // Verify project ownership
     const [projectRow] = await sequelize.query(
-      "SELECT id FROM projects WHERE id = ? AND user_id = ? LIMIT 1",
+      `SELECT id, background_music_url, background_music_volume
+       FROM projects WHERE id = ? AND user_id = ? LIMIT 1`,
       {
         replacements: [projectId, req.user.id],
         type: sequelize.QueryTypes.SELECT,
@@ -351,6 +383,7 @@ async function generateAllVideosHandler(req, res) {
       // Get slides with ready voiceovers for this language in correct order
       const slides = await sequelize.query(
         `SELECT s.id, s.slide_index, s.image_url, s.duration_seconds,
+                sc.text as script_text,
                 v.audio_url, v.duration_seconds as audio_duration
          FROM slides s
          LEFT JOIN scripts sc ON sc.slide_id = s.id AND sc.language = ?
@@ -383,6 +416,8 @@ async function generateAllVideosHandler(req, res) {
         project_id: projectId,
         language: lang,
         transition,
+        resolution,
+        captions: !!captions,
         status: "processing",
         progress: 0,
       });
@@ -396,6 +431,7 @@ async function generateAllVideosHandler(req, res) {
           s.audio_duration || s.duration_seconds || 5,
         ),
         overlays: overlaysBySlideId[s.id] || [],
+        captionText: s.script_text,
       }));
 
       console.log(`[generateAll] ${lang}: ${readySlides.length} slides`);
@@ -412,6 +448,10 @@ async function generateAllVideosHandler(req, res) {
             projectId,
             language: lang,
             transition,
+            resolution,
+            captions: !!captions,
+            musicPath: projectRow.background_music_url,
+            musicVolume: projectRow.background_music_volume,
             slides: slideRenderData,
             onProgress: async (pct) => {
               await Video.update(

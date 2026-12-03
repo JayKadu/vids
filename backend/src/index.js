@@ -180,6 +180,29 @@ const uploadOverlay = multer({
   limits: { fileSize: 15 * 1024 * 1024 },
 });
 
+const musicStorage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    const dir = "./uploads/music";
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+    cb(null, dir);
+  },
+  filename: (req, file, cb) =>
+    cb(
+      null,
+      `${Date.now()}_${file.originalname.replace(/[^a-zA-Z0-9._-]/g, "_")}`,
+    ),
+});
+const uploadMusic = multer({
+  storage: musicStorage,
+  fileFilter: (req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase();
+    if (![".mp3", ".wav", ".m4a", ".aac", ".ogg"].includes(ext))
+      return cb(new Error("Only audio files allowed (mp3, wav, m4a, aac, ogg)"));
+    cb(null, true);
+  },
+  limits: { fileSize: 25 * 1024 * 1024 },
+});
+
 // ── Auth routes ───────────────────────────────────────────────────────────────
 app.post("/api/auth/register", authCtrl.register);
 app.post("/api/auth/login", authCtrl.login);
@@ -197,6 +220,17 @@ app.post(
   uploadPptx.single("file"),
   projectCtrl.uploadPptx,
 );
+
+// Background music (one shared track per project, mixed under narration
+// at render time for every language's video)
+app.post(
+  "/api/projects/:id/music",
+  authenticate,
+  uploadMusic.single("music"),
+  projectCtrl.uploadMusic,
+);
+app.put("/api/projects/:id/music", authenticate, projectCtrl.updateMusic);
+app.delete("/api/projects/:id/music", authenticate, projectCtrl.deleteMusic);
 
 // ── Slide routes ──────────────────────────────────────────────────────────────
 app.get("/api/slides/:id", authenticate, async (req, res) => {

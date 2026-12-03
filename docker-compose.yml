@@ -1,0 +1,72 @@
+services:
+  mysql:
+    image: mysql:8.0
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD:-changeme}
+      MYSQL_DATABASE: ${DB_NAME:-vids}
+    volumes:
+      - mysql_data:/var/lib/mysql
+      # Only runs on a completely empty data dir — fine here since schema.sql
+      # already contains the full up-to-date schema for fresh installs.
+      - ./database/schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro
+    # Not published to the host — the backend reaches this over the internal
+    # Docker network by service name. Uncomment to connect a GUI client
+    # (pick a host port that isn't already used by a local MySQL install):
+    # ports:
+    #   - "3307:3306"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "mysqladmin",
+          "ping",
+          "-h",
+          "localhost",
+          "-uroot",
+          "-p${DB_PASSWORD:-changeme}",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      PORT: 5001
+      NODE_ENV: production
+      DB_HOST: mysql
+      DB_PORT: 3306
+      DB_NAME: ${DB_NAME:-vids}
+      DB_USER: root
+      DB_PASSWORD: ${DB_PASSWORD:-changeme}
+      JWT_SECRET: ${JWT_SECRET:-change_this_secret}
+      JWT_EXPIRES_IN: 7d
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      # Must be reachable from the end user's BROWSER (it's baked into
+      # slide/audio/video URLs) — not the internal Docker service name.
+      BASE_URL: ${BASE_URL:-http://localhost:5001}
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
+    volumes:
+      - ./backend/uploads:/app/uploads
+    ports:
+      - "5001:5001"
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        # Baked in at build time (Vite) — also browser-facing.
+        VITE_API_URL: ${VITE_API_URL:-http://localhost:5001/api}
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "3000:80"
+
+volumes:
+  mysql_data:

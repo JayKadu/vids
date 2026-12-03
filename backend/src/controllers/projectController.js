@@ -1,4 +1,5 @@
 const path = require("path");
+const { unlink } = require("fs/promises");
 const { Project, Slide, Script } = require("../models");
 const { extractSlides, extractNotes } = require("../services/pptxService");
 const { generateScript } = require("../services/scriptService");
@@ -139,6 +140,94 @@ async function uploadPptx(req, res) {
   }
 }
 
+// POST /api/projects/:id/music — upload/replace the project's background track
+async function uploadMusic(req, res) {
+  try {
+    const project = await Project.findOne({
+      where: { id: req.params.id, user_id: req.user.id },
+    });
+    if (!project)
+      return res.status(404).json({ success: false, message: "Not found" });
+    if (!req.file)
+      return res
+        .status(400)
+        .json({ success: false, message: "No file uploaded" });
+
+    const oldUrl = project.background_music_url;
+    const volume =
+      req.body.volume !== undefined
+        ? Math.min(1, Math.max(0, parseFloat(req.body.volume)))
+        : project.background_music_volume;
+
+    await project.update({
+      background_music_url: `${BASE_URL}/uploads/music/${req.file.filename}`,
+      background_music_volume: volume,
+    });
+
+    if (oldUrl) {
+      const oldPath = path.join(
+        "./uploads/music",
+        path.basename(new URL(oldUrl).pathname),
+      );
+      await unlink(oldPath).catch(() => {});
+    }
+
+    res.json({ success: true, data: project });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+}
+
+// PUT /api/projects/:id/music — adjust volume without re-uploading
+async function updateMusic(req, res) {
+  try {
+    const project = await Project.findOne({
+      where: { id: req.params.id, user_id: req.user.id },
+    });
+    if (!project)
+      return res.status(404).json({ success: false, message: "Not found" });
+    if (req.body.volume === undefined)
+      return res
+        .status(400)
+        .json({ success: false, message: "volume is required" });
+
+    const volume = Math.min(1, Math.max(0, parseFloat(req.body.volume)));
+    await project.update({ background_music_volume: volume });
+    res.json({ success: true, data: project });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+}
+
+// DELETE /api/projects/:id/music — remove the background track
+async function deleteMusic(req, res) {
+  try {
+    const project = await Project.findOne({
+      where: { id: req.params.id, user_id: req.user.id },
+    });
+    if (!project)
+      return res.status(404).json({ success: false, message: "Not found" });
+
+    const oldUrl = project.background_music_url;
+    await project.update({
+      background_music_url: null,
+      background_music_volume: 0.15,
+    });
+
+    if (oldUrl) {
+      const oldPath = path.join(
+        "./uploads/music",
+        path.basename(new URL(oldUrl).pathname),
+      );
+      await unlink(oldPath).catch(() => {});
+    }
+
+    res.json({ success: true, data: project });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+}
+
 async function deleteProject(req, res) {
   try {
     const project = await Project.findOne({
@@ -158,5 +247,8 @@ module.exports = {
   getProject,
   createProject,
   uploadPptx,
+  uploadMusic,
+  updateMusic,
+  deleteMusic,
   deleteProject,
 };

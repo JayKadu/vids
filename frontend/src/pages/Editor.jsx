@@ -12,16 +12,69 @@ import VoicePanel from "../components/Voice/VoicePanel";
 import BulkExport from "./BulkExport";
 import ScriptEditor from "../components/Script/ScriptEditor";
 import Waveform from "../components/Waveform";
+import ThemeToggle from "../components/ThemeToggle";
+import { toast } from "../store/toastStore";
 
 const LANG_LABELS = { en: "English", hi: "हिंदी", mr: "मराठी" };
 
+// Stroke icons (24×24). Each entry is a list of path "d" strings.
+const ICON_PATHS = {
+  voice: ["M12 3a3 3 0 00-3 3v6a3 3 0 006 0V6a3 3 0 00-3-3z", "M19 11a7 7 0 01-14 0M12 18v3"],
+  text: ["M4 6h16M4 12h16M4 18h10"],
+  slides: ["M3 5a1 1 0 011-1h16a1 1 0 011 1v10a1 1 0 01-1 1H4a1 1 0 01-1-1z", "M8 20h8M12 16v4"],
+  photo: ["M4 5h16a1 1 0 011 1v12a1 1 0 01-1 1H4a1 1 0 01-1-1V6a1 1 0 011-1z", "M3 16l5-5 4 4 3-3 6 6", "M15.5 9.5h.01"],
+  export: ["M12 15V3M7 8l5-5 5 5", "M5 15v4a1 1 0 001 1h12a1 1 0 001-1v-4"],
+  back: ["M15 18l-6-6 6-6"],
+  chevL: ["M15 18l-6-6 6-6"],
+  chevR: ["M9 6l6 6-6 6"],
+  minus: ["M5 12h14"],
+  plus: ["M12 5v14M5 12h14"],
+  fit: ["M4 9V5h4M20 9V5h-4M4 15v4h4M20 15v4h-4"],
+  upload: ["M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M12 4v12m0-12l-4 4m4-4l4 4"],
+  swap: ["M7 7h11l-3-3M17 17H6l3 3"],
+};
+
+function Icon({ name, className = "w-4 h-4", strokeWidth = 2 }) {
+  return (
+    <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {ICON_PATHS[name].map((d) => (
+        <path key={d} d={d} />
+      ))}
+    </svg>
+  );
+}
+
+// Solid transport icons
+const PlayIcon = ({ className = "w-4 h-4" }) => (
+  <svg className={className} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15l12-7.5z" /></svg>
+);
+const StopIcon = ({ className = "w-4 h-4" }) => (
+  <svg className={className} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1.5" /></svg>
+);
+const PrevIcon = ({ className = "w-4 h-4" }) => (
+  <svg className={className} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 5h2v14H6zM20 5v14L9 12z" /></svg>
+);
+const NextIcon = ({ className = "w-4 h-4" }) => (
+  <svg className={className} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16 5h2v14h-2zM4 5v14l11-7z" /></svg>
+);
+
 const RIGHT_PANEL_TABS = [
-  { id: "voice", icon: "🎙", label: "Voice" },
-  { id: "text", icon: "📝", label: "Script" },
-  { id: "slides", icon: "🗂", label: "Slides" },
-  { id: "photo", icon: "🖼", label: "Photo" },
-  { id: "export", icon: "🚀", label: "Export" },
+  { id: "voice", label: "Voice" },
+  { id: "text", label: "Script" },
+  { id: "slides", label: "Slides" },
+  { id: "photo", label: "Photo" },
+  { id: "export", label: "Export" },
 ];
+
+// Pick a ruler tick spacing so labels stay ≥ ~70px apart.
+function rulerStep(pxPerSecond) {
+  for (const step of [1, 2, 5, 10, 15, 30, 60, 120, 300, 600]) {
+    if (step * pxPerSecond >= 70) return step;
+  }
+  return 600;
+}
+
+const TIMELINE_PAD = 12; // px of padding on each side of the timeline tracks
 
 export default function EditorPage() {
   const { id } = useParams();
@@ -66,7 +119,22 @@ export default function EditorPage() {
   const [zoomPercent, setZoomPercent] = useState(100);
   const [currentTimeSec, setCurrentTimeSec] = useState(0);
   const BASE_PX_PER_SEC = 30;
-  const pxPerSecond = BASE_PX_PER_SEC * (zoomPercent / 100);
+  // At 100% zoom the timeline fills the available width (so short projects
+  // don't leave a big empty area); long projects fall back to 30px/s + scroll.
+  const timelineScrollRef = useRef(null);
+  const [timelineWidth, setTimelineWidth] = useState(0);
+  const totalSecForFit =
+    slides.reduce((sum, sl) => sum + getSlideDuration(sl), 0) || 1;
+  const fitPxPerSec =
+    timelineWidth > 0
+      ? (timelineWidth - TIMELINE_PAD * 2) / totalSecForFit
+      : BASE_PX_PER_SEC;
+  const basePxPerSec = Math.min(400, Math.max(BASE_PX_PER_SEC, fitPxPerSec));
+  const pxPerSecond = basePxPerSec * (zoomPercent / 100);
+
+  // Empty-project upload (project created without a .pptx)
+  const emptyPptxRef = useRef(null);
+  const [pptxUploadPct, setPptxUploadPct] = useState(null); // null = idle
 
   // Keep ref in sync with state
   useEffect(() => {
@@ -136,7 +204,7 @@ export default function EditorPage() {
       );
       setSelectedOverlayId(newOverlay.id);
     } catch (err) {
-      alert(
+      toast.error(
         "Failed to upload photo: " + (err.response?.data?.message || err.message),
       );
     } finally {
@@ -156,7 +224,7 @@ export default function EditorPage() {
       );
       setSelectedOverlayId((cur) => (cur === overlayId ? null : cur));
     } catch (err) {
-      alert(
+      toast.error(
         "Failed to remove photo: " + (err.response?.data?.message || err.message),
       );
     }
@@ -230,8 +298,49 @@ export default function EditorPage() {
     }
     recompute();
     window.addEventListener("resize", recompute);
-    return () => window.removeEventListener("resize", recompute);
-  }, [activeSlideIndex, slides[activeSlideIndex]?.image_url]);
+    // The preview also changes size when the side panel opens/closes —
+    // without this, photo overlays drift off the slide.
+    const ro =
+      typeof ResizeObserver !== "undefined" && previewContainerRef.current
+        ? new ResizeObserver(recompute)
+        : null;
+    if (ro) ro.observe(previewContainerRef.current);
+    return () => {
+      window.removeEventListener("resize", recompute);
+      ro?.disconnect();
+    };
+  }, [activeSlideIndex, slides[activeSlideIndex]?.image_url, loading, rightPanel]);
+
+  // Track the timeline's visible width so 100% zoom = "fit to width".
+  useEffect(() => {
+    const el = timelineScrollRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const update = () => setTimelineWidth(el.clientWidth);
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [loading, slides.length > 0]);
+
+  async function handleEditorPptxUpload(file) {
+    if (!file) return;
+    if (!/\.pptx$/i.test(file.name)) {
+      toast.error("Please choose a PowerPoint .pptx file.");
+      return;
+    }
+    setPptxUploadPct(0);
+    try {
+      await projectsAPI.uploadPptx(id, file, (pct) => setPptxUploadPct(pct));
+      await loadProject();
+      toast.success("Slides imported");
+    } catch (err) {
+      toast.error(
+        "Upload failed: " + (err.response?.data?.message || err.message),
+      );
+    } finally {
+      setPptxUploadPct(null);
+    }
+  }
 
   useEffect(() => {
     if (!overlayDrag) return;
@@ -361,6 +470,58 @@ export default function EditorPage() {
     return Math.max(28, getSlideDuration(slide) * pxPerSecond);
   }
 
+  // Given an absolute timeline position, find which slide it falls in and
+  // the offset (seconds) into that slide's own audio.
+  function findSlideAndOffsetForTime(targetSec) {
+    let acc = 0;
+    for (let i = 0; i < slides.length; i++) {
+      const dur = getSlideDuration(slides[i]);
+      if (targetSec < acc + dur || i === slides.length - 1) {
+        return { index: i, offset: Math.max(0, targetSec - acc) };
+      }
+      acc += dur;
+    }
+    return { index: 0, offset: 0 };
+  }
+
+  // Move the playhead/preview to whatever timeline position clientX maps to
+  // (trackEl must be the full-width timeline wrapper, so its rect already
+  // accounts for horizontal scroll).
+  function seekFromClientX(clientX, trackEl) {
+    const rect = trackEl.getBoundingClientRect();
+    const xWithin = clientX - rect.left;
+    const targetSec = Math.max(
+      0,
+      Math.min(getTotalDurationSeconds(), xWithin / pxPerSecond),
+    );
+    const { index, offset } = findSlideAndOffsetForTime(targetSec);
+    setCurrentTimeSec(targetSec);
+    setActiveSlide(index);
+    return { index, offset, targetSec };
+  }
+
+  // Click or drag the scrubber ruler to seek. If playback was running, it
+  // pauses for the drag and resumes from the new position on release.
+  function handleScrubStart(e) {
+    e.preventDefault();
+    const trackEl = e.currentTarget;
+    const wasPlaying = isPlayingRef.current;
+    if (wasPlaying) stopPlayback();
+    seekFromClientX(e.clientX, trackEl);
+
+    function onMove(ev) {
+      seekFromClientX(ev.clientX, trackEl);
+    }
+    function onUp(ev) {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      const { index, offset } = seekFromClientX(ev.clientX, trackEl);
+      if (wasPlaying) playFromSlide(index, offset);
+    }
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  }
+
   function narrationLabel(slide) {
     const script = slide.scripts?.find((s) => s.language === selectedLanguage);
     const text = script?.text?.trim();
@@ -384,7 +545,9 @@ export default function EditorPage() {
   }
 
   // ── Play from a given slide index continuously ────────────────────────────
-  function playFromSlide(startIndex) {
+  // startOffsetSec: seconds into startIndex's own audio to begin at (used by
+  // the timeline scrubber — resuming playback from a seeked position).
+  function playFromSlide(startIndex, startOffsetSec = 0) {
     // Build ordered list of slides that have audio, starting from startIndex
     const queue = [];
     for (let i = startIndex; i < slides.length; i++) {
@@ -393,7 +556,7 @@ export default function EditorPage() {
     }
 
     if (queue.length === 0) {
-      alert(
+      toast.info(
         'No voiceovers found from this slide.\nGenerate voiceovers first using "Generate All Slides" in the Voice tab.',
       );
       return;
@@ -416,11 +579,25 @@ export default function EditorPage() {
       }
 
       const { index, url } = queue[queueIndex];
+      const isFirst = queueIndex === 0;
       setActiveSlide(index);
 
       const audio = new Audio(url);
       audioRef.current = audio;
       const baseSec = cumulativeSecondsBefore(index);
+
+      if (isFirst && startOffsetSec > 0) {
+        audio.addEventListener(
+          "loadedmetadata",
+          () => {
+            audio.currentTime = Math.min(
+              startOffsetSec,
+              audio.duration || startOffsetSec,
+            );
+          },
+          { once: true },
+        );
+      }
 
       audio.ontimeupdate = () => {
         setCurrentTimeSec(baseSec + audio.currentTime);
@@ -462,6 +639,55 @@ export default function EditorPage() {
     playFromSlide(activeSlideIndex);
   }
 
+  // ── Keyboard shortcuts ────────────────────────────────────────────────────
+  //   Space → play/stop · ←/→ → previous/next slide · Home/End → first/last
+  // Ignored while typing in inputs/textareas so script editing is unaffected.
+  const shortcutRef = useRef(null);
+  shortcutRef.current = (e) => {
+    const t = e.target;
+    if (
+      t.isContentEditable ||
+      ["INPUT", "TEXTAREA", "SELECT", "BUTTON"].includes(t.tagName) ||
+      e.metaKey || e.ctrlKey || e.altKey
+    ) {
+      // Allow Space on buttons to keep native "click" behaviour
+      return;
+    }
+    const goTo = (i) => {
+      if (i < 0 || i >= slides.length || i === activeSlideIndex) return;
+      stopPlayback();
+      setActiveSlide(i);
+    };
+    switch (e.key) {
+      case " ":
+        e.preventDefault();
+        handlePlayPause();
+        break;
+      case "ArrowLeft":
+        e.preventDefault();
+        goTo(activeSlideIndex - 1);
+        break;
+      case "ArrowRight":
+        e.preventDefault();
+        goTo(activeSlideIndex + 1);
+        break;
+      case "Home":
+        e.preventDefault();
+        goTo(0);
+        break;
+      case "End":
+        e.preventDefault();
+        goTo(slides.length - 1);
+        break;
+      default:
+    }
+  };
+  useEffect(() => {
+    const onKey = (e) => shortcutRef.current?.(e);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   // Stop audio when language changes
   useEffect(() => {
     stopPlayback();
@@ -486,7 +712,7 @@ export default function EditorPage() {
         }),
       );
     } catch (err) {
-      alert(
+      toast.error(
         "Video generation failed: " +
           (err.response?.data?.message || err.message),
       );
@@ -509,57 +735,152 @@ export default function EditorPage() {
 
   const hasAudioOnActive = !!getAudioUrl(slides[activeSlideIndex]);
 
+  const voicedCount = slides.filter((sl) => !!getAudioUrl(sl)).length;
+  const totalTimelineWidth = slides.reduce((sum, sl) => sum + clipWidthPx(sl), 0);
+  const tickStep = rulerStep(pxPerSecond);
+  const totalSeconds = getTotalDurationSeconds();
+  const activeDuration = getSlideDuration(slides[activeSlideIndex]);
+  const goToSlide = (i) => {
+    if (i < 0 || i >= slides.length) return;
+    stopPlayback();
+    setActiveSlide(i);
+  };
+
   return (
-    <div className="h-screen flex bg-gray-100 dark:bg-gray-900 overflow-hidden font-sans">
+    <div className="h-screen flex bg-gray-100 dark:bg-gray-950 overflow-hidden font-sans">
       {/* ── Center ───────────────────────────────────────────────────────── */}
-      <div className="flex-1 flex flex-col overflow-hidden">
+      <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
         {/* Top bar */}
-        <div className="h-12 bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 flex items-center px-4 gap-3">
+        <header className="h-14 shrink-0 bg-white dark:bg-gray-900 border-b border-gray-200 dark:border-gray-800 flex items-center px-3 gap-3">
           <button
             onClick={() => {
               stopPlayback();
               navigate("/");
             }}
-            className="text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 text-lg"
+            title="Back to projects"
+            aria-label="Back to projects"
+            className="w-9 h-9 rounded-lg flex items-center justify-center text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-gray-900 dark:hover:text-white transition"
           >
-            ←
+            <Icon name="back" className="w-5 h-5" />
           </button>
+          <div className="w-px h-6 bg-gray-200 dark:bg-gray-700" />
           <div className="min-w-0">
-            <p className="text-sm font-medium text-gray-900 dark:text-white truncate">
+            <p className="text-sm font-semibold text-gray-900 dark:text-white truncate max-w-[16rem] sm:max-w-md" title={project?.title}>
               {project?.title}
             </p>
-            <p className="text-xs text-gray-400">
-              {slides.length} slides · {getTotalDuration()}
-            </p>
+            <div className="flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
+              <span>{slides.length} slides</span>
+              <span className="text-gray-300 dark:text-gray-600">•</span>
+              <span>{getTotalDuration()}</span>
+              {slides.length > 0 && (
+                <>
+                  <span className="text-gray-300 dark:text-gray-600">•</span>
+                  <span
+                    className={`inline-flex items-center gap-1 ${voicedCount === slides.length ? "text-emerald-600 dark:text-emerald-400" : ""}`}
+                    title={`${voicedCount} of ${slides.length} slides have a ${LANG_LABELS[selectedLanguage]} voiceover`}
+                  >
+                    <Icon name="voice" className="w-3 h-3" />
+                    {voicedCount}/{slides.length} voiced
+                  </span>
+                </>
+              )}
+            </div>
           </div>
 
           <div className="flex-1" />
 
+          <div
+            className="hidden xl:flex items-center gap-1.5 text-[11px] text-gray-400 dark:text-gray-500"
+            title="Keyboard shortcuts"
+          >
+            <span className="kbd">Space</span> play
+            <span className="kbd ml-2">←</span>
+            <span className="kbd">→</span> slides
+          </div>
+
+          <ThemeToggle compact />
+
           <button
             onClick={handleGenerateVideo}
-            disabled={generating}
-            className="px-4 py-1.5 bg-blue-600 text-white text-sm rounded-lg font-medium hover:bg-blue-700 disabled:opacity-50 transition flex items-center gap-2"
+            disabled={generating || slides.length === 0}
+            className="btn-primary"
+            title={slides.length === 0 ? "Upload slides first" : `Render the ${LANG_LABELS[selectedLanguage]} video`}
           >
-            {generating ? "⏳ Generating…" : "▶ Generate Video"}
+            {generating ? (
+              <>
+                <span className="w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin" />
+                {typeof videoJob?.progress === "number" ? `Rendering ${videoJob.progress}%` : "Rendering…"}
+              </>
+            ) : (
+              <>
+                <PlayIcon className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Generate video</span>
+                <span className="sm:hidden">Render</span>
+              </>
+            )}
           </button>
-        </div>
+        </header>
 
-        {/* Slide preview */}
+        {/* Slide stage */}
         <div
           ref={previewContainerRef}
           onMouseDown={() => setSelectedOverlayId(null)}
-          className="flex-1 bg-gray-900 flex items-center justify-center relative overflow-hidden"
+          className="group flex-1 min-h-0 flex items-center justify-center relative overflow-hidden p-6 lg:p-10 bg-gray-100 dark:bg-gray-950"
+          style={{
+            backgroundImage:
+              "radial-gradient(circle, rgba(128,128,128,.18) 1px, transparent 1px)",
+            backgroundSize: "22px 22px",
+          }}
         >
-          {slides[activeSlideIndex]?.image_url ? (
+          {slides.length === 0 ? (
+            <div className="card max-w-md w-full p-8 text-center shadow-xl">
+              <div className="w-14 h-14 mx-auto rounded-2xl bg-gradient-to-br from-blue-600 to-violet-600 text-white flex items-center justify-center shadow-lg shadow-blue-600/30">
+                <Icon name="upload" className="w-6 h-6" />
+              </div>
+              <h2 className="mt-4 text-lg font-bold text-gray-900 dark:text-white">Add your slides</h2>
+              <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                Upload a PowerPoint (.pptx) to turn each slide into a scene. Speaker notes become your script.
+              </p>
+              <input
+                ref={emptyPptxRef}
+                type="file"
+                accept=".pptx"
+                className="hidden"
+                onChange={(e) => {
+                  handleEditorPptxUpload(e.target.files?.[0]);
+                  e.target.value = "";
+                }}
+              />
+              {pptxUploadPct === null ? (
+                <button onClick={() => emptyPptxRef.current?.click()} className="btn-primary mt-6 px-6">
+                  Choose .pptx file
+                </button>
+              ) : (
+                <div className="mt-6">
+                  <p className="text-xs text-gray-500 dark:text-gray-400 mb-1.5">
+                    {pptxUploadPct < 100 ? `Uploading… ${pptxUploadPct}%` : "Converting slides — hang tight…"}
+                  </p>
+                  <div className="h-2 rounded-full bg-gray-100 dark:bg-gray-700 overflow-hidden">
+                    {pptxUploadPct < 100 ? (
+                      <div className="h-full bg-gradient-to-r from-blue-600 to-violet-600 transition-all" style={{ width: `${pptxUploadPct}%` }} />
+                    ) : (
+                      <div className="h-full w-1/3 rounded-full bg-gradient-to-r from-blue-600 to-violet-600 animate-indeterminate" />
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : slides[activeSlideIndex]?.image_url ? (
             <img
               ref={previewImgRef}
               src={slides[activeSlideIndex].image_url}
               alt={`Slide ${activeSlideIndex + 1}`}
-              className="max-w-full max-h-full object-contain shadow-2xl"
+              draggable={false}
+              className="max-w-full max-h-full object-contain rounded-lg bg-white shadow-2xl shadow-black/25 ring-1 ring-black/5 dark:ring-white/10 select-none"
               onLoad={() => setSlideRect(getSlideRectInContainer())}
             />
           ) : (
-            <div className="w-96 h-56 bg-gray-700 rounded-lg flex items-center justify-center text-gray-400">
+            <div className="w-full max-w-2xl aspect-video bg-gray-200 dark:bg-gray-800 rounded-lg flex items-center justify-center text-gray-400">
               Slide {activeSlideIndex + 1}
             </div>
           )}
@@ -625,273 +946,341 @@ export default function EditorPage() {
               );
             })}
 
-          {/* Badges */}
-          <div className="absolute top-3 left-3 bg-black/50 text-white text-xs px-2.5 py-1 rounded-full">
-            {activeSlideIndex + 1} / {slides.length}
-          </div>
-          <div className="absolute top-3 right-3 bg-blue-600/90 text-white text-xs px-2.5 py-1 rounded-full">
-            {LANG_LABELS[selectedLanguage]}
-          </div>
-
-          {/* "Now Playing" overlay when playing */}
-          {isPlaying && (
-            <div className="absolute top-3 left-1/2 -translate-x-1/2 bg-blue-600/80 text-white text-xs px-3 py-1 rounded-full flex items-center gap-1.5">
-              <span className="w-1.5 h-1.5 bg-white rounded-full animate-pulse inline-block" />
-              Playing slide {activeSlideIndex + 1}…
-            </div>
+          {/* Hover prev/next arrows on the stage edges */}
+          {slides.length > 1 && (
+            <>
+              <button
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={() => goToSlide(activeSlideIndex - 1)}
+                disabled={activeSlideIndex === 0}
+                title="Previous slide (←)"
+                aria-label="Previous slide"
+                className="absolute left-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-white/90 dark:bg-gray-800/90 text-gray-700 dark:text-gray-200 shadow-lg flex items-center justify-center opacity-0 group-hover:opacity-100 disabled:!opacity-0 hover:scale-105 transition"
+              >
+                <Icon name="chevL" className="w-5 h-5" />
+              </button>
+              <button
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={() => goToSlide(activeSlideIndex + 1)}
+                disabled={activeSlideIndex === slides.length - 1}
+                title="Next slide (→)"
+                aria-label="Next slide"
+                className="absolute right-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-white/90 dark:bg-gray-800/90 text-gray-700 dark:text-gray-200 shadow-lg flex items-center justify-center opacity-0 group-hover:opacity-100 disabled:!opacity-0 hover:scale-105 transition"
+              >
+                <Icon name="chevR" className="w-5 h-5" />
+              </button>
+            </>
           )}
 
-          {/* Playback controls */}
-          <div className="absolute bottom-4 left-1/2 -translate-x-1/2 flex items-center gap-3 bg-black/60 rounded-full px-5 py-2.5">
-            {/* Prev */}
-            <button
-              onClick={() => {
-                stopPlayback();
-                setActiveSlide(Math.max(0, activeSlideIndex - 1));
-              }}
-              className="text-white hover:text-gray-300 text-lg disabled:opacity-40"
-              disabled={activeSlideIndex === 0}
-            >
-              ⏮
-            </button>
-
-            {/* Play / Pause — always visible, plays from current slide */}
-            <button
-              onClick={handlePlayPause}
-              title={
-                isPlaying
-                  ? "Stop"
-                  : hasAudioOnActive
-                    ? "Play all from here"
-                    : "No voiceover on this slide"
-              }
-              className={`w-12 h-12 rounded-full flex items-center justify-center transition-all text-white text-xl shadow-lg
-                ${
-                  isPlaying
-                    ? "bg-red-500 hover:bg-red-600"
-                    : hasAudioOnActive
-                      ? "bg-blue-600 hover:bg-blue-700"
-                      : "bg-gray-600 opacity-60 cursor-not-allowed"
-                }`}
-            >
-              {isPlaying ? "⏹" : "▶"}
-            </button>
-
-            {/* Next */}
-            <button
-              onClick={() => {
-                stopPlayback();
-                setActiveSlide(
-                  Math.min(slides.length - 1, activeSlideIndex + 1),
-                );
-              }}
-              className="text-white hover:text-gray-300 text-lg disabled:opacity-40"
-              disabled={activeSlideIndex === slides.length - 1}
-            >
-              ⏭
-            </button>
-
-            {/* Duration */}
-            <span className="text-white text-xs font-mono ml-1 min-w-10">
-              {(() => {
-                const d = getSlideDuration(slides[activeSlideIndex]);
-                return `${typeof d === "number" ? d.toFixed(1) : d}s`;
-              })()}
-            </span>
-
-            {hasAudioOnActive && (
-              <span className="text-green-400 text-sm">🎙</span>
-            )}
-          </div>
+          {/* "Now playing" chip */}
+          {isPlaying && (
+            <div className="absolute top-3 left-1/2 -translate-x-1/2 bg-blue-600 text-white text-xs font-medium px-3 py-1 rounded-full shadow-lg flex items-center gap-1.5 animate-pop-in">
+              <span className="w-1.5 h-1.5 bg-white rounded-full animate-pulse inline-block" />
+              Playing slide {activeSlideIndex + 1}
+            </div>
+          )}
         </div>
 
         {/* Timeline */}
-        <div className="flex-shrink-0 bg-white dark:bg-gray-800 border-t border-gray-200 dark:border-gray-700 flex flex-col">
-          {/* Toolbar: play/pause + clock, zoom */}
-          <div className="h-10 flex items-center justify-between px-4 border-b border-gray-100 dark:border-gray-700">
-            <div className="flex items-center gap-2.5">
+        {slides.length > 0 && (
+        <div className="shrink-0 bg-white dark:bg-gray-900 border-t border-gray-200 dark:border-gray-800 flex flex-col">
+          {/* Transport bar */}
+          <div className="h-14 flex items-center gap-4 px-4 border-b border-gray-100 dark:border-gray-800">
+            <div className="flex items-center gap-1">
+              <button
+                onClick={() => goToSlide(activeSlideIndex - 1)}
+                disabled={activeSlideIndex === 0}
+                title="Previous slide (←)"
+                aria-label="Previous slide"
+                className="w-8 h-8 rounded-lg flex items-center justify-center text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 disabled:opacity-30 disabled:hover:bg-transparent transition"
+              >
+                <PrevIcon />
+              </button>
               <button
                 onClick={handlePlayPause}
-                title={isPlaying ? "Stop" : "Play"}
-                className={`w-7 h-7 rounded-full flex items-center justify-center text-white text-xs transition
-                  ${isPlaying ? "bg-red-500 hover:bg-red-600" : "bg-blue-600 hover:bg-blue-700"}`}
-              >
-                {isPlaying ? "⏹" : "▶"}
-              </button>
-              <span className="text-xs font-mono">
-                <span
-                  className={
+                title={
+                  isPlaying
+                    ? "Stop (Space)"
+                    : hasAudioOnActive
+                      ? "Play all from here (Space)"
+                      : "No voiceover on this slide yet"
+                }
+                aria-label={isPlaying ? "Stop" : "Play"}
+                className={`w-10 h-10 rounded-full flex items-center justify-center text-white shadow-md transition active:scale-95
+                  ${
                     isPlaying
-                      ? "text-blue-600 dark:text-blue-400 font-semibold"
-                      : "text-gray-500 dark:text-gray-400"
-                  }
-                >
-                  {formatClock(currentTimeSec)}
-                </span>
-                <span className="text-gray-400 dark:text-gray-500">
-                  {" "}
-                  / {formatClock(getTotalDurationSeconds())}
-                </span>
-              </span>
+                      ? "bg-red-500 hover:bg-red-600 shadow-red-500/30"
+                      : hasAudioOnActive
+                        ? "bg-gradient-to-br from-blue-600 to-violet-600 hover:brightness-110 shadow-blue-600/30"
+                        : "bg-gray-400 dark:bg-gray-700 cursor-not-allowed shadow-none"
+                  }`}
+              >
+                {isPlaying ? <StopIcon /> : <PlayIcon className="w-4 h-4 ml-0.5" />}
+              </button>
+              <button
+                onClick={() => goToSlide(activeSlideIndex + 1)}
+                disabled={activeSlideIndex === slides.length - 1}
+                title="Next slide (→)"
+                aria-label="Next slide"
+                className="w-8 h-8 rounded-lg flex items-center justify-center text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 disabled:opacity-30 disabled:hover:bg-transparent transition"
+              >
+                <NextIcon />
+              </button>
             </div>
 
-            <div className="flex items-center gap-2">
-              <span className="text-gray-400 dark:text-gray-500 text-xs">🔍</span>
+            <div className="font-mono text-sm tabular-nums">
+              <span className={isPlaying ? "text-blue-600 dark:text-blue-400 font-semibold" : "text-gray-800 dark:text-gray-200"}>
+                {formatClock(currentTimeSec)}
+              </span>
+              <span className="text-gray-400 dark:text-gray-500"> / {formatClock(totalSeconds)}</span>
+            </div>
+
+            <div className="hidden md:flex items-center gap-2 text-xs">
+              <span className="px-2 py-1 rounded-md bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300 font-medium">
+                Slide {activeSlideIndex + 1} of {slides.length}
+              </span>
+              <span className="px-2 py-1 rounded-md bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300 tabular-nums">
+                {typeof activeDuration === "number" ? activeDuration.toFixed(1) : activeDuration}s
+              </span>
+              <button
+                onClick={() => setRightPanel("voice")}
+                title="Change language in the Voice panel"
+                className="px-2 py-1 rounded-md bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 font-medium hover:bg-blue-100 dark:hover:bg-blue-900/50 transition"
+              >
+                {LANG_LABELS[selectedLanguage]}
+              </button>
+              {!hasAudioOnActive && (
+                <button
+                  onClick={() => setRightPanel("voice")}
+                  className="px-2 py-1 rounded-md bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 font-medium hover:bg-amber-100 dark:hover:bg-amber-900/50 transition"
+                >
+                  + Add voiceover
+                </button>
+              )}
+            </div>
+
+            <div className="flex-1" />
+
+            {/* Zoom */}
+            <div className="flex items-center gap-1.5">
+              <button
+                onClick={() => setZoomPercent((z) => Math.max(25, z - 25))}
+                title="Zoom out"
+                aria-label="Zoom out"
+                className="w-7 h-7 rounded-md flex items-center justify-center text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800 dark:text-gray-400"
+              >
+                <Icon name="minus" className="w-3.5 h-3.5" />
+              </button>
               <input
                 type="range"
                 min="25"
-                max="200"
+                max="300"
                 step="5"
                 value={zoomPercent}
                 onChange={(e) => setZoomPercent(parseInt(e.target.value))}
-                className="w-24"
+                aria-label="Timeline zoom"
+                className="w-24 accent-blue-600 hidden sm:block"
               />
-              <span className="text-xs text-gray-500 dark:text-gray-400 w-9 text-right">
-                {zoomPercent}%
-              </span>
+              <button
+                onClick={() => setZoomPercent((z) => Math.min(300, z + 25))}
+                title="Zoom in"
+                aria-label="Zoom in"
+                className="w-7 h-7 rounded-md flex items-center justify-center text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800 dark:text-gray-400"
+              >
+                <Icon name="plus" className="w-3.5 h-3.5" />
+              </button>
+              <button
+                onClick={() => setZoomPercent(100)}
+                title="Fit timeline to width"
+                className={`h-7 px-2 rounded-md text-xs font-medium flex items-center gap-1 transition ${
+                  zoomPercent === 100
+                    ? "text-gray-400 dark:text-gray-500"
+                    : "text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/30"
+                }`}
+              >
+                <Icon name="fit" className="w-3.5 h-3.5" />
+                Fit
+              </button>
             </div>
           </div>
 
-          {/* Multi-track area */}
-          <div className="overflow-x-auto">
-            <div
-              className="relative"
-              style={{ width: Math.max(1, slides.reduce((sum, s) => sum + clipWidthPx(s), 0)) }}
-            >
-              {/* Playhead */}
-              {isPlaying && (
-                <div
-                  className="absolute top-0 bottom-0 w-px bg-blue-500 z-10 pointer-events-none"
-                  style={{ left: currentTimeSec * pxPerSecond }}
-                />
-              )}
-
-              {/* Video track */}
-              <div className="flex h-28">
-                {slides.map((slide, i) => {
-                  const script = slide.scripts?.find(
-                    (s) => s.language === selectedLanguage,
-                  );
-                  const hasVoice =
-                    script?.voiceovers?.some((v) => v.status === "ready") ||
-                    voiceoverStatus[script?.id]?.status === "ready";
-                  const isActive = i === activeSlideIndex;
-                  const w = clipWidthPx(slide);
-
-                  return (
-                    <div key={slide.id} className="relative flex-shrink-0" style={{ width: w }}>
-                      <button
-                        onClick={() => {
-                          stopPlayback();
-                          setActiveSlide(i);
-                        }}
-                        className={`w-full h-full border-2 overflow-hidden relative
-                          ${
-                            isActive
-                              ? isPlaying
-                                ? "border-red-400"
-                                : "border-blue-500"
-                              : "border-transparent hover:border-gray-300 dark:hover:border-gray-600"
-                          }`}
-                      >
-                        {slide.image_url ? (
-                          <img
-                            src={slide.image_url}
-                            alt={`Slide ${i + 1}`}
-                            className="w-full h-full object-cover"
-                          />
-                        ) : (
-                          <div className="w-full h-full bg-gray-800 flex items-center justify-center text-gray-500 text-xs">
-                            S{i + 1}
-                          </div>
-                        )}
-                        <span className="absolute bottom-0.5 left-1 text-[10px] text-white bg-black/50 px-1 rounded-sm leading-tight">
-                          S{i + 1} · {getSlideDuration(slide).toFixed?.(1) ?? getSlideDuration(slide)}s
-                        </span>
-                        {hasVoice && (
-                          <span className="absolute top-1 right-1 w-1.5 h-1.5 bg-green-400 rounded-full" />
-                        )}
-                        {isPlaying && isActive && (
-                          <span className="absolute top-1 left-1 w-1.5 h-1.5 bg-blue-400 rounded-full animate-pulse" />
-                        )}
-                      </button>
-
-                      {/* Transition divider — visual only; the actual transition is
-                          set once for the whole video in the Export tab */}
-                      {i < slides.length - 1 && (
-                        <button
-                          onClick={() => setRightPanel("export")}
-                          title="Transition — set in the Export tab"
-                          className="absolute top-1/2 -right-3 -translate-y-1/2 z-10 w-6 h-6 rounded-full
-                            bg-gray-700 dark:bg-gray-600 text-white text-[10px] flex items-center justify-center
-                            border-2 border-white dark:border-gray-800 hover:bg-gray-600 dark:hover:bg-gray-500 transition"
-                        >
-                          ⇄
-                        </button>
-                      )}
-                    </div>
-                  );
-                })}
+          {/* Tracks: fixed labels on the left, scrollable lanes on the right */}
+          <div className="flex">
+            <div className="w-20 shrink-0 border-r border-gray-100 dark:border-gray-800 text-[11px] font-medium text-gray-500 dark:text-gray-400 select-none">
+              <div className="h-7" />
+              <div className="h-24 flex items-center gap-1.5 px-3">
+                <Icon name="slides" className="w-3.5 h-3.5" /> Slides
               </div>
+              <div className="h-14 flex items-center gap-1.5 px-3">
+                <Icon name="voice" className="w-3.5 h-3.5" /> Voice
+              </div>
+              <div className="h-2" />
+            </div>
 
-              {/* Narration track */}
-              <div className="flex h-16 border-t border-gray-100 dark:border-gray-700">
-                {slides.map((slide, i) => {
-                  const audioUrl = getAudioUrl(slide);
-                  const w = clipWidthPx(slide);
-                  const isActive = i === activeSlideIndex;
+            <div ref={timelineScrollRef} className="flex-1 min-w-0 overflow-x-auto">
+              <div style={{ width: totalTimelineWidth + TIMELINE_PAD * 2, paddingLeft: TIMELINE_PAD, paddingRight: TIMELINE_PAD }}>
+                <div className="relative" style={{ width: Math.max(1, totalTimelineWidth) }}>
+                  {/* Playhead */}
+                  <div
+                    className="absolute top-0 bottom-0 w-0.5 bg-blue-500 z-20 pointer-events-none rounded-full"
+                    style={{ left: currentTimeSec * pxPerSecond - 1 }}
+                  >
+                    <div className="absolute -top-0 -left-[5px] w-3 h-3 bg-blue-500 rounded-sm rotate-45 -translate-y-1/2" />
+                  </div>
 
-                  return (
-                    <button
-                      key={slide.id}
-                      onClick={() => {
-                        stopPlayback();
-                        setActiveSlide(i);
-                      }}
-                      className={`relative flex-shrink-0 flex items-center border-r border-white dark:border-gray-800 overflow-hidden
-                        ${
-                          audioUrl
-                            ? "bg-blue-100 dark:bg-blue-900/40"
-                            : "bg-gray-100 dark:bg-gray-900"
-                        }
-                        ${isActive ? "ring-2 ring-inset ring-blue-400" : ""}`}
-                      style={{ width: w }}
-                      title={narrationLabel(slide)}
-                    >
-                      {audioUrl && (
-                        <div className="absolute inset-0 flex items-center px-2 opacity-60">
-                          <Waveform
-                            src={audioUrl}
-                            width={Math.max(1, w - 16)}
-                            height={48}
-                            color="#2563eb"
-                          />
+                  {/* Ruler — click or drag anywhere to seek */}
+                  <div
+                    onMouseDown={handleScrubStart}
+                    title="Click or drag to seek"
+                    className="relative h-7 cursor-pointer select-none"
+                  >
+                    {Array.from({ length: Math.floor(totalSeconds / tickStep) + 1 }).map((_, k) => {
+                      const sec = k * tickStep;
+                      return (
+                        <div key={k} className="absolute bottom-0 h-full" style={{ left: sec * pxPerSecond }}>
+                          <div className="absolute bottom-0 w-px h-2 bg-gray-300 dark:bg-gray-700" />
+                          <span className="absolute top-1 left-1 text-[10px] font-mono text-gray-400 dark:text-gray-500 whitespace-nowrap">
+                            {sec >= 60 ? `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}` : `${sec}s`}
+                          </span>
                         </div>
-                      )}
-                      <div className="relative z-10 flex items-center gap-1 px-2 min-w-0">
-                        <span className="text-[10px] flex-shrink-0">🎙</span>
-                        <span
-                          className={`text-[10px] font-medium truncate ${
-                            audioUrl
-                              ? "text-blue-900 dark:text-blue-100"
-                              : "text-gray-400"
-                          }`}
-                        >
-                          {audioUrl ? narrationLabel(slide) : "No voiceover"}
-                        </span>
-                      </div>
-                    </button>
-                  );
-                })}
+                      );
+                    })}
+                  </div>
+
+                  {/* Video track */}
+                  <div className="flex h-24">
+                    {slides.map((slide, i) => {
+                      const script = slide.scripts?.find(
+                        (sc) => sc.language === selectedLanguage,
+                      );
+                      const hasVoice =
+                        script?.voiceovers?.some((v) => v.status === "ready") ||
+                        voiceoverStatus[script?.id]?.status === "ready";
+                      const isActive = i === activeSlideIndex;
+                      const w = clipWidthPx(slide);
+
+                      return (
+                        <div key={slide.id} className="relative flex-shrink-0 px-0.5 py-1" style={{ width: w }}>
+                          <button
+                            onClick={() => goToSlide(i)}
+                            title={`Slide ${i + 1}`}
+                            className={`w-full h-full rounded-lg overflow-hidden relative bg-gray-200 dark:bg-gray-800 transition
+                              ${
+                                isActive
+                                  ? isPlaying
+                                    ? "ring-2 ring-red-400 ring-offset-1 ring-offset-white dark:ring-offset-gray-900"
+                                    : "ring-2 ring-blue-500 ring-offset-1 ring-offset-white dark:ring-offset-gray-900"
+                                  : "ring-1 ring-black/5 dark:ring-white/10 opacity-80 hover:opacity-100"
+                              }`}
+                          >
+                            {slide.image_url ? (
+                              // Film-strip: the thumbnail repeats across longer clips
+                              // instead of being cropped into a zoomed sliver.
+                              <div
+                                className="w-full h-full bg-white"
+                                style={{
+                                  backgroundImage: `url("${slide.image_url}")`,
+                                  backgroundRepeat: "repeat-x",
+                                  backgroundSize: "auto 100%",
+                                  backgroundPosition: "left center",
+                                }}
+                              />
+                            ) : (
+                              <div className="w-full h-full flex items-center justify-center text-gray-500 text-xs">
+                                S{i + 1}
+                              </div>
+                            )}
+                            <span className="absolute bottom-1 left-1 text-[10px] font-medium text-white bg-black/60 backdrop-blur px-1.5 py-0.5 rounded leading-none">
+                              {i + 1} · {getSlideDuration(slide).toFixed?.(1) ?? getSlideDuration(slide)}s
+                            </span>
+                            {hasVoice && (
+                              <span className="absolute top-1 right-1 w-4 h-4 rounded-full bg-emerald-500 text-white flex items-center justify-center shadow" title="Has voiceover">
+                                <svg className="w-2.5 h-2.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={4}><path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" /></svg>
+                              </span>
+                            )}
+                          </button>
+
+                          {/* Transition marker — the actual transition is set once
+                              for the whole video in the Export tab */}
+                          {i < slides.length - 1 && (
+                            <button
+                              onClick={() => setRightPanel("export")}
+                              title="Transition — set in the Export tab"
+                              aria-label="Edit transition"
+                              className="absolute top-1/2 -right-2.5 -translate-y-1/2 z-10 w-5 h-5 rounded-full
+                                bg-white dark:bg-gray-700 text-gray-500 dark:text-gray-300 shadow ring-1 ring-black/10 dark:ring-white/10
+                                flex items-center justify-center hover:text-blue-600 hover:scale-110 transition"
+                            >
+                              <Icon name="swap" className="w-3 h-3" strokeWidth={2.5} />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Narration track */}
+                  <div className="flex h-14">
+                    {slides.map((slide, i) => {
+                      const audioUrl = getAudioUrl(slide);
+                      const w = clipWidthPx(slide);
+                      const isActive = i === activeSlideIndex;
+
+                      return (
+                        <div key={slide.id} className="flex-shrink-0 px-0.5 py-1" style={{ width: w }}>
+                          <button
+                            onClick={() => {
+                              goToSlide(i);
+                              if (!audioUrl) setRightPanel("voice");
+                            }}
+                            className={`relative w-full h-full rounded-lg flex items-center overflow-hidden transition
+                              ${
+                                audioUrl
+                                  ? "bg-blue-100 dark:bg-blue-900/40 hover:bg-blue-200/70 dark:hover:bg-blue-900/60"
+                                  : "border border-dashed border-gray-300 dark:border-gray-700 text-gray-400 hover:border-blue-400 hover:text-blue-500"
+                              }
+                              ${isActive ? "ring-2 ring-blue-400" : ""}`}
+                            title={audioUrl ? narrationLabel(slide) : "No voiceover — click to add one"}
+                          >
+                            {audioUrl && (
+                              <div className="absolute inset-0 flex items-center px-2 opacity-70">
+                                <Waveform
+                                  src={audioUrl}
+                                  width={Math.max(1, w - 20)}
+                                  height={40}
+                                  color="#3b82f6"
+                                />
+                              </div>
+                            )}
+                            <div className="relative z-10 flex items-center justify-center gap-1 px-2 min-w-0 w-full">
+                              {audioUrl ? (
+                                <span className="text-[10px] font-medium truncate text-blue-900 dark:text-blue-100 bg-white/60 dark:bg-gray-900/50 px-1 rounded">
+                                  {narrationLabel(slide).replace(/ - Narrator$/, "")}
+                                </span>
+                              ) : (
+                                <>
+                                  <Icon name="plus" className="w-3 h-3 shrink-0" />
+                                  {w > 80 && <span className="text-[11px] font-medium truncate">Add voice</span>}
+                                </>
+                              )}
+                            </div>
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="h-2" />
+                </div>
               </div>
             </div>
           </div>
         </div>
+        )}
       </div>
 
       {/* ── Right panel: flyout content (left) + vertical icon rail (right) ── */}
       {rightPanel && (
-        <div className="w-72 bg-white dark:bg-gray-800 border-l border-gray-200 dark:border-gray-700 flex flex-col flex-shrink-0">
+        <div className="w-80 bg-white dark:bg-gray-900 border-l border-gray-200 dark:border-gray-800 flex flex-col flex-shrink-0 animate-fade-in">
         <div className="flex-1 overflow-hidden relative">
           {rightPanel === "voice" && (
             <div className="absolute inset-0 overflow-y-auto">
@@ -903,6 +1292,7 @@ export default function EditorPage() {
               <div className="p-4 pb-6">
                 <BulkExport
                   projectId={id}
+                  project={project}
                   slides={slides}
                   voiceoverStatus={voiceoverStatus}
                 />
@@ -1072,28 +1462,33 @@ export default function EditorPage() {
       )}
 
       {/* Vertical icon rail */}
-      <div className="w-16 bg-white dark:bg-gray-800 border-l border-gray-200 dark:border-gray-700 flex flex-col items-center gap-1 py-2 flex-shrink-0 overflow-y-auto">
+      <nav aria-label="Editor tools" className="w-[72px] bg-white dark:bg-gray-900 border-l border-gray-200 dark:border-gray-800 flex flex-col items-center gap-1 py-3 flex-shrink-0 overflow-y-auto">
         {RIGHT_PANEL_TABS.map((tab) => {
           const isActive = rightPanel === tab.id;
           return (
             <button
               key={tab.id}
               onClick={() => setRightPanel(isActive ? null : tab.id)}
-              className={`w-14 flex flex-col items-center gap-1 py-2.5 rounded-lg transition-colors
+              aria-pressed={isActive}
+              title={isActive ? `Hide ${tab.label} panel` : `${tab.label} panel`}
+              className={`relative w-14 flex flex-col items-center gap-1.5 py-2.5 rounded-xl transition-colors
                 ${
                   isActive
-                    ? "bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400"
-                    : "text-gray-500 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-700"
+                    ? "bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400"
+                    : "text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-gray-800 dark:hover:text-gray-200"
                 }`}
             >
-              <span className="text-lg leading-none">{tab.icon}</span>
-              <span className="text-[10px] font-medium leading-none">
+              {isActive && (
+                <span className="absolute -left-2 top-1/2 -translate-y-1/2 w-1 h-6 rounded-r-full bg-blue-600" />
+              )}
+              <Icon name={tab.id} className="w-5 h-5" />
+              <span className="text-[10px] font-semibold leading-none">
                 {tab.label}
               </span>
             </button>
           );
         })}
-      </div>
+      </nav>
     </div>
   );
 }

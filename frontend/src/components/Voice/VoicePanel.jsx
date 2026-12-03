@@ -2,6 +2,7 @@ import { useEffect, useState, useRef } from "react";
 import useEditorStore from "../../store/editorStore";
 import { voiceoversAPI } from "../../services/api";
 import api from "../../services/api";
+import { toast } from "../../store/toastStore";
 
 const LANGUAGES = [
   { code: "en", label: "English" },
@@ -119,7 +120,7 @@ export default function VoicePanel() {
       (s) => s.language === selectedLanguage,
     );
     if (!script) {
-      alert(
+      toast.info(
         `No ${selectedLanguage} script for this slide.\nGo to the Script tab and add one first.`,
       );
       return;
@@ -129,7 +130,7 @@ export default function VoicePanel() {
       await generateForSlide(activeSlide, selectedVoice);
       if (window.__refreshEditorSlides) await window.__refreshEditorSlides();
     } catch (err) {
-      alert("Voiceover failed: " + err.message);
+      toast.error("Voiceover failed: " + err.message);
     } finally {
       setGenerating(false);
     }
@@ -147,7 +148,7 @@ export default function VoicePanel() {
     );
 
     if (slidesWithScript.length === 0) {
-      alert(
+      toast.info(
         `No slides have a ${selectedLanguage} script yet.\nAdd scripts in the Script tab first.`,
       );
       return;

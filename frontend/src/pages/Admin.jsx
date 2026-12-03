@@ -1,6 +1,7 @@
 import { useEffect, useState, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import api, { authAPI } from "../services/api";
+import { toast, confirmDialog } from "../store/toastStore";
 
 const PASSWORD_REGEX =
   /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>/?`~]).{8,}$/;
@@ -356,7 +357,7 @@ export default function AdminPage() {
       setSettingSaved((p) => ({ ...p, [key]: true }));
       setTimeout(() => setSettingSaved((p) => ({ ...p, [key]: false })), 2000);
     } catch (err) {
-      alert("Failed to save: " + (err.response?.data?.message || err.message));
+      toast.error("Failed to save: " + (err.response?.data?.message || err.message));
     } finally {
       setSettingSaving((p) => ({ ...p, [key]: false }));
     }
@@ -370,14 +371,14 @@ export default function AdminPage() {
   }
 
   async function handleDeleteUser(userId) {
-    if (!confirm("Delete this user and all their projects?")) return;
+    if (!(await confirmDialog({ title: "Delete this user?", message: "This also deletes all of their projects.", confirmLabel: "Delete user", danger: true }))) return;
     await api.delete(`/admin/users/${userId}`);
     setUsers((us) => us.filter((u) => u.id !== userId));
     setUserTotal((t) => t - 1);
   }
 
   async function handleDeleteProject(projId) {
-    if (!confirm("Delete this project?")) return;
+    if (!(await confirmDialog({ title: "Delete this project?", confirmLabel: "Delete", danger: true }))) return;
     await api.delete(`/admin/projects/${projId}`);
     setProjects((ps) => ps.filter((p) => p.id !== projId));
     setProjTotal((t) => t - 1);
@@ -974,21 +975,20 @@ export default function AdminPage() {
                   <button
                     onClick={async () => {
                       if (
-                        !confirm(
-                          "This will log out ALL users including yourself. Continue?",
-                        )
+                        !(await confirmDialog({ title: "Log out all users?", message: "This will log out ALL users, including yourself.", confirmLabel: "Log everyone out", danger: true }))
                       )
                         return;
                       try {
-                        await api.post("/api/admin/force-logout-all");
-                        alert(
-                          "All sessions cleared. You will be redirected to login.",
+                        await api.post("/admin/force-logout-all");
+                        sessionStorage.setItem(
+                          "logout_reason",
+                          "All sessions were cleared. Please log in again.",
                         );
                         localStorage.removeItem("token");
                         window.location.href = "/login";
                       } catch (err) {
                         // Implement this endpoint if needed
-                        alert(
+                        toast.info(
                           "All users' last_active timestamps have been cleared — they will be logged out on next request.",
                         );
                         await api.put("/admin/settings/session_force_reset", {

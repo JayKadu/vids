@@ -1,4 +1,5 @@
 import axios from "axios";
+import { clearSession } from "./session";
 
 const api = axios.create({
   baseURL: import.meta.env.VITE_API_URL || "http://localhost:5001/api",
@@ -12,14 +13,15 @@ api.interceptors.request.use((config) => {
   return config;
 });
 
-// Handle 401 — redirect to login, show reason if session expired
+// Handle 401 — redirect to login, show reason if session expired.
+// Login/register 401s are just "wrong password" — let the form show them.
 api.interceptors.response.use(
   (res) => res,
   (err) => {
-    if (err.response?.status === 401) {
+    const isAuthCall = /\/auth\/(login|register)$/.test(err.config?.url || "");
+    if (err.response?.status === 401 && !isAuthCall) {
       const code = err.response?.data?.code;
       localStorage.removeItem("token");
-      const { clearSession } = require("./session");
       clearSession();
       if (code === "SESSION_EXPIRED") {
         sessionStorage.setItem(
@@ -55,6 +57,21 @@ export const projectsAPI = {
         onProgress && onProgress(Math.round((e.loaded / e.total) * 100)),
     });
   },
+};
+
+// ─── Background music (one shared track per project) ──────────────────────────
+export const musicAPI = {
+  upload: (projectId, file, volume) => {
+    const form = new FormData();
+    form.append("music", file);
+    if (volume !== undefined) form.append("volume", volume);
+    return api.post(`/projects/${projectId}/music`, form, {
+      headers: { "Content-Type": "multipart/form-data" },
+    });
+  },
+  updateVolume: (projectId, volume) =>
+    api.put(`/projects/${projectId}/music`, { volume }),
+  remove: (projectId) => api.delete(`/projects/${projectId}/music`),
 };
 
 // ─── Slides ───────────────────────────────────────────────────────────────────
@@ -116,8 +133,18 @@ export const videosAPI = {
   generate: (d) => api.post("/videos/generate", d),
 
   // All 3 languages at once
-  generateAll: (projectId, transition = "fade") =>
-    api.post("/videos/generate-all", { projectId, transition }),
+  generateAll: (
+    projectId,
+    transition = "fade",
+    resolution = "16:9",
+    captions = false,
+  ) =>
+    api.post("/videos/generate-all", {
+      projectId,
+      transition,
+      resolution,
+      captions,
+    }),
 
   // Get all videos for a project (all languages)
   project: (projectId) => api.get(`/videos/project/${projectId}`),

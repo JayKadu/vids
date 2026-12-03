@@ -1,0 +1,4 @@
+USE vids;
+ALTER TABLE videos
+  ADD COLUMN captions BOOLEAN NOT NULL DEFAULT FALSE
+  AFTER resolution;

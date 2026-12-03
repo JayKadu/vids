@@ -1,6 +1,8 @@
 import { useEffect, useState, useRef } from "react";
-import { videosAPI } from "../services/api";
+import { videosAPI, musicAPI } from "../services/api";
 import TransitionPicker from "./TransitionPicker";
+import ResolutionPicker from "./ResolutionPicker";
+import { toast } from "../store/toastStore";
 
 const LANGUAGES = [
   { code: "en", label: "English", flag: "🇬🇧", voice: "Neerja / Prabhat" },
@@ -43,7 +45,7 @@ function formatDuration(secs) {
   return m > 0 ? `${m}m ${s}s` : `${s}s`;
 }
 
-export default function BulkExport({ projectId, slides, voiceoverStatus }) {
+export default function BulkExport({ projectId, project, slides, voiceoverStatus }) {
   const [langStatus, setLangStatus] = useState({
     en: { status: "idle" },
     hi: { status: "idle" },
@@ -51,7 +53,61 @@ export default function BulkExport({ projectId, slides, voiceoverStatus }) {
   });
   const [generating, setGenerating] = useState(false);
   const [transition, setTransition] = useState("fade");
+  const [resolution, setResolution] = useState("16:9");
+  const [captions, setCaptions] = useState(false);
+  const [musicUploading, setMusicUploading] = useState(false);
+  const [musicVolume, setMusicVolume] = useState(
+    project?.background_music_volume ?? 0.15,
+  );
+  const musicFileRef = useRef();
   const pollRefs = useRef({});
+
+  useEffect(() => {
+    setMusicVolume(project?.background_music_volume ?? 0.15);
+  }, [project?.background_music_volume]);
+
+  async function refreshProject() {
+    if (window.__refreshEditorSlides) await window.__refreshEditorSlides();
+  }
+
+  async function handleUploadMusic(file) {
+    setMusicUploading(true);
+    try {
+      await musicAPI.upload(projectId, file, musicVolume);
+      await refreshProject();
+    } catch (err) {
+      toast.error(
+        "Failed to upload music: " +
+          (err.response?.data?.message || err.message),
+      );
+    } finally {
+      setMusicUploading(false);
+    }
+  }
+
+  function handleMusicVolumeChange(v) {
+    setMusicVolume(v);
+    clearTimeout(handleMusicVolumeChange._t);
+    handleMusicVolumeChange._t = setTimeout(async () => {
+      try {
+        await musicAPI.updateVolume(projectId, v);
+      } catch (err) {
+        console.error("Failed to save music volume:", err.message);
+      }
+    }, 400);
+  }
+
+  async function handleRemoveMusic() {
+    try {
+      await musicAPI.remove(projectId);
+      await refreshProject();
+    } catch (err) {
+      toast.error(
+        "Failed to remove music: " +
+          (err.response?.data?.message || err.message),
+      );
+    }
+  }
 
   // Load existing videos on mount
   useEffect(() => {
@@ -138,7 +194,12 @@ export default function BulkExport({ projectId, slides, voiceoverStatus }) {
   async function handleGenerateAll() {
     setGenerating(true);
     try {
-      const res = await videosAPI.generateAll(projectId, transition);
+      const res = await videosAPI.generateAll(
+        projectId,
+        transition,
+        resolution,
+        captions,
+      );
       const results = res.data.data;
       setLangStatus((prev) => {
         const updated = { ...prev };
@@ -157,7 +218,7 @@ export default function BulkExport({ projectId, slides, voiceoverStatus }) {
         return updated;
       });
     } catch (err) {
-      alert(
+      toast.error(
         "Bulk export failed: " + (err.response?.data?.message || err.message),
       );
     } finally {
@@ -175,6 +236,8 @@ export default function BulkExport({ projectId, slides, voiceoverStatus }) {
         projectId,
         language: langCode,
         transition,
+        resolution,
+        captions,
       });
       const videoId = res.data.data.videoId;
       setLangStatus((prev) => ({
@@ -201,9 +264,112 @@ export default function BulkExport({ projectId, slides, voiceoverStatus }) {
 
   return (
     <div className="flex flex-col gap-5">
+      {/* ── Resolution picker ─────────────────────────────────────────── */}
+      <div className="bg-gray-50 dark:bg-gray-700/50 rounded-2xl p-4">
+        <ResolutionPicker value={resolution} onChange={setResolution} />
+      </div>
+
       {/* ── Transition picker ─────────────────────────────────────────── */}
       <div className="bg-gray-50 dark:bg-gray-700/50 rounded-2xl p-4">
         <TransitionPicker value={transition} onChange={setTransition} />
+      </div>
+
+      {/* ── Captions toggle ───────────────────────────────────────────── */}
+      <label
+        className="flex items-center justify-between gap-3 bg-gray-50 dark:bg-gray-700/50
+          rounded-2xl p-4 cursor-pointer"
+      >
+        <div>
+          <p className="text-sm font-medium text-gray-900 dark:text-white">
+            Burn in captions
+          </p>
+          <p className="text-xs text-gray-400 dark:text-gray-500">
+            Overlay each slide's script as on-screen captions
+          </p>
+        </div>
+        <input
+          type="checkbox"
+          checked={captions}
+          onChange={(e) => setCaptions(e.target.checked)}
+          className="w-5 h-5 rounded accent-blue-600 flex-shrink-0"
+        />
+      </label>
+
+      {/* ── Background music ──────────────────────────────────────────── */}
+      <div className="bg-gray-50 dark:bg-gray-700/50 rounded-2xl p-4 space-y-3">
+        <div>
+          <p className="text-sm font-medium text-gray-900 dark:text-white">
+            Background Music
+          </p>
+          <p className="text-xs text-gray-400 dark:text-gray-500">
+            Mixed quietly under the narration in every language's video
+          </p>
+        </div>
+
+        <input
+          ref={musicFileRef}
+          type="file"
+          accept="audio/mpeg,audio/wav,audio/mp4,audio/aac,audio/ogg,.mp3,.wav,.m4a,.aac,.ogg"
+          className="hidden"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            if (file) handleUploadMusic(file);
+            e.target.value = "";
+          }}
+        />
+
+        {project?.background_music_url ? (
+          <div className="space-y-2">
+            <audio
+              controls
+              src={project.background_music_url}
+              className="w-full h-9"
+            />
+            <div>
+              <label className="text-xs text-gray-500 dark:text-gray-400 flex justify-between mb-1">
+                <span>Volume</span>
+                <span>{Math.round(musicVolume * 100)}%</span>
+              </label>
+              <input
+                type="range"
+                min="0"
+                max="0.5"
+                step="0.01"
+                value={musicVolume}
+                onChange={(e) =>
+                  handleMusicVolumeChange(parseFloat(e.target.value))
+                }
+                className="w-full"
+              />
+            </div>
+            <div className="flex gap-2">
+              <button
+                onClick={() => musicFileRef.current?.click()}
+                disabled={musicUploading}
+                className="flex-1 py-1.5 text-xs rounded-lg border border-gray-200 dark:border-gray-600
+                  text-gray-600 dark:text-gray-300 hover:bg-white dark:hover:bg-gray-700 disabled:opacity-50"
+              >
+                {musicUploading ? "Uploading…" : "Replace"}
+              </button>
+              <button
+                onClick={handleRemoveMusic}
+                className="flex-1 py-1.5 text-xs rounded-lg border border-red-200 dark:border-red-800 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20"
+              >
+                Remove
+              </button>
+            </div>
+          </div>
+        ) : (
+          <button
+            onClick={() => musicFileRef.current?.click()}
+            disabled={musicUploading}
+            className="w-full py-2.5 text-xs font-medium rounded-lg border-2 border-dashed
+              border-gray-300 dark:border-gray-600 text-gray-500 dark:text-gray-400
+              hover:border-blue-400 hover:text-blue-600 dark:hover:text-blue-400 transition disabled:opacity-50"
+          >
+            {musicUploading ? "Uploading…" : "+ Add background music"}
+          </button>
+        )}
       </div>
 
       {/* ── Generate All button ───────────────────────────────────────── */}
