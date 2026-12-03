@@ -3,6 +3,7 @@ import { videosAPI, musicAPI } from "../services/api";
 import TransitionPicker from "./TransitionPicker";
 import ResolutionPicker from "./ResolutionPicker";
 import { toast } from "../store/toastStore";
+import useEditorStore from "../store/editorStore";
 
 const LANGUAGES = [
   { code: "en", label: "English", flag: "🇬🇧", voice: "Neerja / Prabhat" },
@@ -52,9 +53,13 @@ export default function BulkExport({ projectId, project, slides, voiceoverStatus
     mr: { status: "idle" },
   });
   const [generating, setGenerating] = useState(false);
-  const [transition, setTransition] = useState("fade");
-  const [resolution, setResolution] = useState("16:9");
-  const [captions, setCaptions] = useState(false);
+  // Shared with the top-bar "Generate video" button and remembered per project
+  const { exportSettings, setExportSettings } = useEditorStore();
+  const { transition, resolution, captions } = exportSettings;
+  const setTransition = (v) => setExportSettings({ transition: v });
+  const setResolution = (v) => setExportSettings({ resolution: v });
+  const setCaptions = (v) =>
+    setExportSettings({ captions: typeof v === "function" ? v(captions) : v });
   const [musicUploading, setMusicUploading] = useState(false);
   const [musicVolume, setMusicVolume] = useState(
     project?.background_music_volume ?? 0.15,

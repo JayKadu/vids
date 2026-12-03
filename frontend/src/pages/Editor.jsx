@@ -13,7 +13,7 @@ import BulkExport from "./BulkExport";
 import ScriptEditor from "../components/Script/ScriptEditor";
 import Waveform from "../components/Waveform";
 import ThemeToggle from "../components/ThemeToggle";
-import { toast } from "../store/toastStore";
+import { toast, confirmDialog } from "../store/toastStore";
 
 const LANG_LABELS = { en: "English", hi: "हिंदी", mr: "मराठी" };
 
@@ -152,7 +152,18 @@ export default function EditorPage() {
   );
 
   useEffect(() => {
-    loadProject().finally(() => setLoading(false));
+    useEditorStore.getState().resetForProject(id);
+    setLoading(true);
+    loadProject()
+      .catch((err) => {
+        toast.error(
+          err.response?.status === 404
+            ? "That project doesn't exist or was deleted."
+            : "Couldn't load the project: " + (err.response?.data?.message || err.message),
+        );
+        navigate("/");
+      })
+      .finally(() => setLoading(false));
   }, [loadProject]);
 
   useEffect(() => {
@@ -694,33 +705,90 @@ export default function EditorPage() {
   }, [selectedLanguage]);
 
   // ── Video generation ──────────────────────────────────────────────────────
+  const [readyVideo, setReadyVideo] = useState(null); // { url, language, sizeMb, duration }
+
   async function handleGenerateVideo() {
+    const store = useEditorStore.getState();
+    const langLabel = LANG_LABELS[selectedLanguage];
+
+    // Save any unsaved script edits first so the render matches what's on screen
+    try {
+      await Promise.all(
+        slides.map((sl) => store.flushPendingScript(sl.id, selectedLanguage)),
+      );
+    } catch (err) {
+      toast.error("Couldn't save your script edits: " + (err.response?.data?.message || err.message));
+      return;
+    }
+
+    // Pre-check: every slide needs a voiceover in this language
+    const missing = slides
+      .map((sl, i) => ({ sl, i }))
+      .filter(({ sl }) => !getAudioUrl(sl));
+    if (missing.length > 0) {
+      const list = missing.map(({ i }) => i + 1).join(", ");
+      const ok = await confirmDialog({
+        title: `${missing.length} slide${missing.length > 1 ? "s" : ""} still need a ${langLabel} voiceover`,
+        message: `Slide${missing.length > 1 ? "s" : ""} ${list} ${missing.length > 1 ? "have" : "has"} no narration yet. Generate the missing voiceovers now? You can render the video once they're done.`,
+        confirmLabel: "Generate missing voiceovers",
+      });
+      if (ok) {
+        setRightPanel("voice");
+        store.setVoiceAction("missing");
+      }
+      return;
+    }
+
+    const { transition, resolution, captions } = store.exportSettings;
     setGenerating(true);
     try {
       const res = await videosAPI.generate({
         projectId: id,
         language: selectedLanguage,
+        transition,
+        resolution,
+        captions,
       });
       const { videoId } = res.data.data;
       setVideoJob({ videoId, status: "processing", progress: 0 });
-      await videosAPI.waitForReady(videoId, (video) =>
+      const video = await videosAPI.waitForReady(videoId, (v) =>
         setVideoJob({
           videoId,
-          status: video.status,
-          progress: video.progress,
-          videoUrl: video.video_url,
+          status: v.status,
+          progress: v.progress,
+          videoUrl: v.video_url,
         }),
       );
+      setVideoJob({ videoId, status: "ready", progress: 100, videoUrl: video.video_url });
+      setReadyVideo({
+        url: video.video_url,
+        language: selectedLanguage,
+        sizeMb: video.file_size_mb,
+        duration: video.duration_seconds,
+      });
+      toast.success(`Your ${langLabel} video is ready`);
     } catch (err) {
-      toast.error(
-        "Video generation failed: " +
-          (err.response?.data?.message || err.message),
-      );
+      toast.error(err.response?.data?.message || err.message, {
+        title: "Video generation failed",
+      });
       setVideoJob(null);
     } finally {
       setGenerating(false);
     }
   }
+
+  // Warn before closing the tab while a render or unsaved edit is in flight
+  useEffect(() => {
+    function onBeforeUnload(e) {
+      const pending = useEditorStore.getState().pendingScripts;
+      if (generating || Object.keys(pending).length > 0) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    }
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [generating]);
 
   if (loading) {
     return (
@@ -1489,6 +1557,43 @@ export default function EditorPage() {
           );
         })}
       </nav>
+
+      {readyVideo && (
+        <div
+          className="fixed inset-0 z-50 bg-gray-950/60 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in"
+          onMouseDown={() => setReadyVideo(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            onMouseDown={(e) => e.stopPropagation()}
+            className="card w-full max-w-2xl shadow-2xl overflow-hidden animate-pop-in"
+          >
+            <video src={readyVideo.url} controls autoPlay className="w-full max-h-[60vh] bg-black" />
+            <div className="p-5 flex flex-wrap items-center gap-3">
+              <div className="flex-1 min-w-0">
+                <p className="font-semibold text-gray-900 dark:text-white">🎉 Your video is ready</p>
+                <p className="text-sm text-gray-500 dark:text-gray-400">
+                  {LANG_LABELS[readyVideo.language]}
+                  {readyVideo.duration ? ` · ${Math.round(readyVideo.duration)}s` : ""}
+                  {readyVideo.sizeMb ? ` · ${Number(readyVideo.sizeMb).toFixed(1)} MB` : ""}
+                </p>
+              </div>
+              <button className="btn-secondary" onClick={() => { setReadyVideo(null); setRightPanel("export"); }}>
+                Other languages
+              </button>
+              <a
+                className="btn-primary"
+                href={readyVideo.url}
+                download={`${(project?.title || "video").replace(/[^\w\- ]+/g, "")}_${readyVideo.language}.mp4`}
+              >
+                <Icon name="export" className="w-4 h-4 rotate-180" />
+                Download MP4
+              </a>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

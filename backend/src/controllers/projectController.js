@@ -136,6 +136,11 @@ async function uploadPptx(req, res) {
     });
   } catch (err) {
     console.error("Upload error:", err);
+    // Don't leave the project stuck on "processing" forever
+    await Project.update(
+      { status: "error" },
+      { where: { id: req.params.id, user_id: req.user.id } },
+    ).catch(() => {});
     res.status(500).json({ success: false, message: err.message });
   }
 }

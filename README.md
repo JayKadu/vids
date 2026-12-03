@@ -43,7 +43,7 @@ ffmpeg.
 | **Export** | Transitions (cut, fade, slide, zoom, wipe, blur), aspect ratio (16:9, 9:16, 1:1), burned-in captions, background music with volume control, and one-click export of all three languages. |
 | **Accounts** | JWT auth, `customer` / `admin` roles, profile & password change, configurable inactivity timeout. |
 | **Admin panel** | Platform stats, user & project management, global settings, force-logout-all. |
-| **UX** | Light / dark / system theme, toast notifications, confirm dialogs, keyboard shortcuts, project search/filter/sort. |
+| **UX** | Script autosave, one-click "translate all slides", "generate missing voiceovers", a pre-render check with one-click fix, an in-app video player and download when rendering finishes, export settings remembered per project, light/dark theme, keyboard shortcuts, project search/filter/sort. |
 
 ---
 
@@ -427,10 +427,8 @@ Responses are shaped `{ success, data | message }`.
   the natural next step.
 - **PPTX conversion is synchronous.** Very large decks can hit proxy or nginx
   timeouts. Moving it to a background job with status polling would fix this.
-- **Project `status`** is only set by the upload flow (`processing` → `draft`).
-  Nothing currently marks a project `ready` after a video is rendered, and a
-  failed upload leaves the project stuck on `processing` (the error path doesn't
-  reset it to `error`).
+- **Project `status`** goes `processing` → `draft` on upload (or `error` if
+  conversion fails) and becomes `ready` once any video renders.
 - `npm run db:migrate` / `db:seed` point to `src/scripts/`, which doesn't exist.
   Use the SQL files in `database/` instead.
 - `.ppt` (the old binary format) isn't supported. Re-save the deck as `.pptx`.
