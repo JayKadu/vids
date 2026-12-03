@@ -436,5 +436,9 @@ const PORT = process.env.PORT || 5001;
 async function start() {
   await testConnection();
   app.listen(PORT, () => console.log(`🚀 Backend → http://localhost:${PORT}`));
+  // Pick up voiceovers / renders / imports interrupted by the last shutdown
+  require("./services/jobs")
+    .recoverJobs()
+    .catch((err) => console.error("Job recovery failed:", err.message));
 }
 start();

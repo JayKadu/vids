@@ -6,9 +6,9 @@ import { toast } from "../store/toastStore";
 import useEditorStore from "../store/editorStore";
 
 const LANGUAGES = [
-  { code: "en", label: "English", flag: "🇬🇧", voice: "Neerja / Prabhat" },
-  { code: "hi", label: "हिंदी", flag: "🇮🇳", voice: "Swara / Madhur" },
-  { code: "mr", label: "मराठी", flag: "🇮🇳", voice: "Aarohi / Manohar" },
+  { code: "en", label: "English", short: "EN" },
+  { code: "hi", label: "हिंदी", short: "हि" },
+  { code: "mr", label: "मराठी", short: "म" },
 ];
 
 const STATUS_CONFIG = {
@@ -21,6 +21,11 @@ const STATUS_CONFIG = {
     color: "text-yellow-600 dark:text-yellow-400",
     bg: "bg-yellow-100 dark:bg-yellow-900/30",
     label: "Skipped",
+  },
+  pending: {
+    color: "text-blue-600 dark:text-blue-400",
+    bg: "bg-blue-100 dark:bg-blue-900/30",
+    label: "Queued…",
   },
   processing: {
     color: "text-blue-600 dark:text-blue-400",
@@ -54,7 +59,8 @@ export default function BulkExport({ projectId, project, slides, voiceoverStatus
   });
   const [generating, setGenerating] = useState(false);
   // Shared with the top-bar "Generate video" button and remembered per project
-  const { exportSettings, setExportSettings } = useEditorStore();
+  const { exportSettings, setExportSettings, setLanguage, setRightPanel, setVoiceAction } =
+    useEditorStore();
   const { transition, resolution, captions } = exportSettings;
   const setTransition = (v) => setExportSettings({ transition: v });
   const setResolution = (v) => setExportSettings({ resolution: v });
@@ -138,7 +144,8 @@ export default function BulkExport({ projectId, project, slides, voiceoverStatus
             reason: v.error_message,
           };
           // Resume polling if still processing
-          if (v.status === "processing") startPolling(v.language, v.id);
+          if (v.status === "processing" || v.status === "pending")
+            startPolling(v.language, v.id);
         }
         setLangStatus(updated);
       })
@@ -264,53 +271,55 @@ export default function BulkExport({ projectId, project, slides, voiceoverStatus
   const readiness = getReadiness();
   const anyComplete = readiness.some((r) => r.complete);
   const anyProcessing = Object.values(langStatus).some(
-    (s) => s.status === "processing",
+    (s) => s.status === "processing" || s.status === "pending",
   );
 
+  const completeCount = readiness.filter((r) => r.complete).length;
+  const busy = generating || anyProcessing;
+
+  function addVoiceovers(code) {
+    setLanguage(code);
+    setRightPanel("voice");
+    setVoiceAction("missing");
+  }
+
+  const section = "rounded-xl border border-gray-200 dark:border-gray-800 p-3";
+  const label = "text-[11px] font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider";
+
   return (
-    <div className="flex flex-col gap-5">
-      {/* ── Resolution picker ─────────────────────────────────────────── */}
-      <div className="bg-gray-50 dark:bg-gray-700/50 rounded-2xl p-4">
+    <div className="flex flex-col gap-4">
+      {/* ── Settings ─────────────────────────────────────────────────── */}
+      <div className={section}>
         <ResolutionPicker value={resolution} onChange={setResolution} />
       </div>
 
-      {/* ── Transition picker ─────────────────────────────────────────── */}
-      <div className="bg-gray-50 dark:bg-gray-700/50 rounded-2xl p-4">
+      <div className={section}>
         <TransitionPicker value={transition} onChange={setTransition} />
       </div>
 
-      {/* ── Captions toggle ───────────────────────────────────────────── */}
-      <label
-        className="flex items-center justify-between gap-3 bg-gray-50 dark:bg-gray-700/50
-          rounded-2xl p-4 cursor-pointer"
-      >
+      <label className={`${section} flex items-center justify-between gap-3 cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800/50 transition`}>
         <div>
-          <p className="text-sm font-medium text-gray-900 dark:text-white">
-            Burn in captions
-          </p>
-          <p className="text-xs text-gray-400 dark:text-gray-500">
-            Overlay each slide's script as on-screen captions
-          </p>
+          <p className="text-sm font-medium text-gray-900 dark:text-white">Captions</p>
+          <p className="text-xs text-gray-500 dark:text-gray-400">Show each slide's script on screen</p>
         </div>
         <input
           type="checkbox"
           checked={captions}
           onChange={(e) => setCaptions(e.target.checked)}
-          className="w-5 h-5 rounded accent-blue-600 flex-shrink-0"
+          className="sr-only peer"
+        />
+        <span
+          aria-hidden="true"
+          className="relative w-10 h-6 shrink-0 rounded-full bg-gray-300 dark:bg-gray-600 transition peer-checked:bg-blue-600 peer-focus-visible:ring-2 peer-focus-visible:ring-blue-500
+            after:absolute after:top-0.5 after:left-0.5 after:w-5 after:h-5 after:rounded-full after:bg-white after:shadow after:transition peer-checked:after:translate-x-4"
         />
       </label>
 
-      {/* ── Background music ──────────────────────────────────────────── */}
-      <div className="bg-gray-50 dark:bg-gray-700/50 rounded-2xl p-4 space-y-3">
+      <div className={`${section} space-y-3`}>
         <div>
-          <p className="text-sm font-medium text-gray-900 dark:text-white">
-            Background Music
-          </p>
-          <p className="text-xs text-gray-400 dark:text-gray-500">
-            Mixed quietly under the narration in every language's video
-          </p>
+          <p className={label}>Background music</p>
+          <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Plays quietly under the narration in every language.</p>
         </div>
-
         <input
           ref={musicFileRef}
           type="file"
@@ -322,43 +331,32 @@ export default function BulkExport({ projectId, project, slides, voiceoverStatus
             e.target.value = "";
           }}
         />
-
         {project?.background_music_url ? (
-          <div className="space-y-2">
-            <audio
-              controls
-              src={project.background_music_url}
-              className="w-full h-9"
-            />
+          <div className="space-y-3">
+            <audio controls src={project.background_music_url} className="w-full h-9" />
             <div>
-              <label className="text-xs text-gray-500 dark:text-gray-400 flex justify-between mb-1">
+              <div className="flex justify-between text-xs text-gray-500 dark:text-gray-400 mb-1">
                 <span>Volume</span>
-                <span>{Math.round(musicVolume * 100)}%</span>
-              </label>
+                <span className="tabular-nums">{Math.round(musicVolume * 100)}%</span>
+              </div>
               <input
                 type="range"
                 min="0"
                 max="0.5"
                 step="0.01"
                 value={musicVolume}
-                onChange={(e) =>
-                  handleMusicVolumeChange(parseFloat(e.target.value))
-                }
-                className="w-full"
+                onChange={(e) => handleMusicVolumeChange(parseFloat(e.target.value))}
+                className="w-full accent-blue-600"
+                aria-label="Music volume"
               />
             </div>
             <div className="flex gap-2">
-              <button
-                onClick={() => musicFileRef.current?.click()}
-                disabled={musicUploading}
-                className="flex-1 py-1.5 text-xs rounded-lg border border-gray-200 dark:border-gray-600
-                  text-gray-600 dark:text-gray-300 hover:bg-white dark:hover:bg-gray-700 disabled:opacity-50"
-              >
+              <button onClick={() => musicFileRef.current?.click()} disabled={musicUploading} className="btn-secondary flex-1 text-xs py-1.5">
                 {musicUploading ? "Uploading…" : "Replace"}
               </button>
               <button
                 onClick={handleRemoveMusic}
-                className="flex-1 py-1.5 text-xs rounded-lg border border-red-200 dark:border-red-800 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20"
+                className="btn flex-1 text-xs py-1.5 border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20"
               >
                 Remove
               </button>
@@ -368,208 +366,133 @@ export default function BulkExport({ projectId, project, slides, voiceoverStatus
           <button
             onClick={() => musicFileRef.current?.click()}
             disabled={musicUploading}
-            className="w-full py-2.5 text-xs font-medium rounded-lg border-2 border-dashed
-              border-gray-300 dark:border-gray-600 text-gray-500 dark:text-gray-400
-              hover:border-blue-400 hover:text-blue-600 dark:hover:text-blue-400 transition disabled:opacity-50"
+            className="w-full py-3 text-xs font-medium rounded-lg border-2 border-dashed border-gray-300 dark:border-gray-700 text-gray-500 dark:text-gray-400 hover:border-blue-400 hover:text-blue-600 dark:hover:text-blue-400 transition disabled:opacity-50"
           >
-            {musicUploading ? "Uploading…" : "+ Add background music"}
+            {musicUploading ? "Uploading…" : "+ Add music (MP3, WAV, M4A)"}
           </button>
         )}
       </div>
 
-      {/* ── Generate All button ───────────────────────────────────────── */}
-      <button
-        onClick={handleGenerateAll}
-        disabled={generating || anyProcessing || !anyComplete}
-        className="w-full py-3 px-4 rounded-2xl font-semibold text-sm transition-all
-          flex flex-col items-center justify-center gap-1
-          disabled:opacity-50 disabled:cursor-not-allowed
-          bg-blue-600 hover:bg-blue-700 active:scale-95 text-white shadow-sm"
-      >
-        <span className="flex items-center gap-2">
-          {generating || anyProcessing ? (
-            <>
-              <span className="animate-spin inline-block text-lg">⏳</span>{" "}
-              Generating…
-            </>
-          ) : (
-            <>
-              <span className="text-lg">🚀</span> Generate All 3 Videos
-            </>
-          )}
-        </span>
-        <span className="text-xs font-normal opacity-80">
-          EN + हिंदी + मराठी in one click
-        </span>
-      </button>
-
-      {/* ── Language cards ────────────────────────────────────────────── */}
-      <div className="flex flex-col gap-3">
-        {readiness.map((lang) => {
-          const vs = langStatus[lang.code];
-          const cfg = STATUS_CONFIG[vs.status] || STATUS_CONFIG.idle;
-
-          return (
-            <div
-              key={lang.code}
-              className={`rounded-2xl border overflow-hidden transition-all
-                ${
+      {/* ── Export ───────────────────────────────────────────────────── */}
+      <div className="pt-1">
+        <p className={`${label} mb-2`}>Export</p>
+        <div className="flex flex-col gap-2">
+          {readiness.map((lang) => {
+            const vs = langStatus[lang.code];
+            const cfg = STATUS_CONFIG[vs.status] || STATUS_CONFIG.idle;
+            const rendering = vs.status === "processing" || vs.status === "pending";
+            return (
+              <div
+                key={lang.code}
+                className={`rounded-xl border p-3 transition ${
                   vs.status === "ready"
-                    ? "border-green-200 dark:border-green-800"
-                    : vs.status === "processing"
-                      ? "border-blue-200 dark:border-blue-800"
-                      : vs.status === "error"
-                        ? "border-red-200 dark:border-red-800"
-                        : "border-gray-200 dark:border-gray-700"
-                } bg-white dark:bg-gray-800`}
-            >
-              {/* Card header */}
-              <div className="flex items-center gap-3 px-4 py-3">
-                <span className="text-2xl">{lang.flag}</span>
-
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="text-sm font-semibold text-gray-900 dark:text-white">
-                      {lang.label}
-                    </span>
-                    {/* Voiceover readiness */}
-                    <span
-                      className={`text-xs px-2 py-0.5 rounded-full font-medium
-                      ${
-                        lang.complete
-                          ? "bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-400"
-                          : "bg-gray-100 text-gray-500 dark:bg-gray-700 dark:text-gray-400"
-                      }`}
-                    >
-                      {lang.ready}/{lang.total} voices
-                    </span>
-                    {/* Status */}
-                    {vs.status !== "idle" && (
-                      <span
-                        className={`text-xs px-2 py-0.5 rounded-full font-medium ${cfg.bg} ${cfg.color}`}
-                      >
-                        {cfg.label}
-                      </span>
-                    )}
+                    ? "border-emerald-200 dark:border-emerald-900 bg-emerald-50/40 dark:bg-emerald-900/10"
+                    : vs.status === "error"
+                      ? "border-red-200 dark:border-red-900"
+                      : rendering
+                        ? "border-blue-200 dark:border-blue-900"
+                        : "border-gray-200 dark:border-gray-800"
+                }`}
+              >
+                <div className="flex items-center gap-3">
+                  <span className="w-9 h-9 shrink-0 rounded-lg bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-200 text-xs font-bold flex items-center justify-center">
+                    {lang.short}
+                  </span>
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-sm font-semibold text-gray-900 dark:text-white">{lang.label}</span>
+                      {vs.status !== "idle" && (
+                        <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-semibold ${cfg.bg} ${cfg.color}`}>{cfg.label}</span>
+                      )}
+                    </div>
+                    <p className={`text-xs ${lang.complete ? "text-gray-500 dark:text-gray-400" : "text-amber-600 dark:text-amber-400"}`}>
+                      {lang.ready}/{lang.total} voiceovers
+                      {vs.status === "ready" && vs.duration ? ` · ${formatDuration(vs.duration)}` : ""}
+                      {vs.status === "ready" && vs.fileSize ? ` · ${vs.fileSize} MB` : ""}
+                    </p>
                   </div>
-                  <p className="text-xs text-gray-400 dark:text-gray-500 mt-0.5">
-                    {lang.voice}
-                  </p>
-                </div>
 
-                {/* Action buttons */}
-                <div className="flex items-center gap-1.5 flex-shrink-0">
-                  {vs.status === "ready" && vs.videoUrl && (
-                    <a
-                      href={vs.videoUrl}
-                      download={`${lang.label}_video.mp4`}
-                      className="flex items-center gap-1 px-2.5 py-1.5
-                        bg-green-600 hover:bg-green-700 text-white text-xs font-medium
-                        rounded-lg transition-colors"
-                    >
-                      ⬇ Download
-                    </a>
-                  )}
-                  {vs.status === "ready" && lang.complete && (
-                    <button
-                      onClick={() => handleGenerateSingle(lang.code)}
-                      disabled={anyProcessing}
-                      title="Re-generate"
-                      className="w-7 h-7 flex items-center justify-center rounded-lg
-                        border border-gray-200 dark:border-gray-600
-                        text-gray-400 hover:text-gray-600 dark:hover:text-gray-300
-                        hover:bg-gray-50 dark:hover:bg-gray-700
-                        disabled:opacity-40 transition-colors text-xs"
-                    >
-                      ↺
-                    </button>
-                  )}
-                  {(vs.status === "idle" ||
-                    vs.status === "error" ||
-                    vs.status === "skipped") &&
-                    lang.complete && (
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {!lang.complete ? (
                       <button
-                        onClick={() => handleGenerateSingle(lang.code)}
-                        disabled={anyProcessing}
-                        className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium
-                        border border-gray-200 dark:border-gray-600
-                        text-gray-600 dark:text-gray-300
-                        hover:bg-gray-50 dark:hover:bg-gray-700
-                        rounded-lg disabled:opacity-40 transition-colors"
+                        onClick={() => addVoiceovers(lang.code)}
+                        className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline"
                       >
-                        {vs.status === "error" ? "↺ Retry" : "▶ Generate"}
+                        Add voiceovers →
                       </button>
-                    )}
-                </div>
-              </div>
-
-              {/* Progress bar */}
-              {vs.status === "processing" && (
-                <div className="px-4 pb-3">
-                  <div
-                    className="flex justify-between text-xs mb-1
-                    text-blue-600 dark:text-blue-400"
-                  >
-                    <span>Rendering…</span>
-                    <span>{vs.progress || 0}%</span>
+                    ) : vs.status === "ready" && vs.videoUrl ? (
+                      <>
+                        <button
+                          onClick={() => handleGenerateSingle(lang.code)}
+                          disabled={busy}
+                          title="Render again with the current settings"
+                          aria-label={`Re-render ${lang.label}`}
+                          className="w-8 h-8 flex items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800 disabled:opacity-40"
+                        >
+                          <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h5M20 20v-5h-5M5.5 15a7 7 0 0012.4 2.5M18.5 9A7 7 0 006.1 6.5" /></svg>
+                        </button>
+                        <a
+                          href={vs.videoUrl}
+                          download={`${lang.code}_video.mp4`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="btn-primary text-xs px-3 py-1.5"
+                        >
+                          Download
+                        </a>
+                      </>
+                    ) : !rendering ? (
+                      <button onClick={() => handleGenerateSingle(lang.code)} disabled={busy} className="btn-secondary text-xs px-3 py-1.5">
+                        {vs.status === "error" ? "Retry" : "Render"}
+                      </button>
+                    ) : null}
                   </div>
-                  <div className="w-full bg-blue-100 dark:bg-blue-900/40 rounded-full h-1.5">
-                    <div
-                      className="bg-blue-500 h-1.5 rounded-full transition-all duration-500"
-                      style={{ width: `${vs.progress || 0}%` }}
-                    />
-                  </div>
                 </div>
-              )}
 
-              {/* Video metadata when ready */}
-              {vs.status === "ready" && (vs.duration || vs.fileSize) && (
-                <div className="px-4 pb-3 flex items-center gap-3">
-                  {vs.duration && (
-                    <span className="text-xs text-gray-400 dark:text-gray-500 flex items-center gap-1">
-                      🕐 {formatDuration(vs.duration)}
-                    </span>
-                  )}
-                  {vs.fileSize && (
-                    <span className="text-xs text-gray-400 dark:text-gray-500 flex items-center gap-1">
-                      💾 {vs.fileSize} MB
-                    </span>
-                  )}
-                </div>
-              )}
-
-              {/* Skipped / error reason */}
-              {(vs.status === "skipped" || vs.status === "error") &&
-                vs.reason && (
-                  <div
-                    className={`px-4 pb-3 text-xs
-                  ${
-                    vs.status === "error"
-                      ? "text-red-500 dark:text-red-400"
-                      : "text-yellow-600 dark:text-yellow-400"
-                  }`}
-                  >
-                    {vs.reason}
+                {rendering && (
+                  <div className="mt-3">
+                    <div className="flex justify-between text-[11px] text-blue-600 dark:text-blue-400 mb-1">
+                      <span>{vs.status === "pending" ? "Waiting for the renderer…" : "Rendering…"}</span>
+                      <span className="tabular-nums">{vs.progress || 0}%</span>
+                    </div>
+                    <div className="h-1.5 rounded-full bg-blue-100 dark:bg-blue-950 overflow-hidden">
+                      <div className="h-full bg-blue-600 rounded-full transition-all duration-500" style={{ width: `${vs.progress || 0}%` }} />
+                    </div>
                   </div>
                 )}
-            </div>
-          );
-        })}
-      </div>
 
-      {/* ── Warning if nothing ready ──────────────────────────────────── */}
-      {!anyComplete && (
-        <div
-          className="rounded-xl border border-yellow-200 dark:border-yellow-800
-          bg-yellow-50 dark:bg-yellow-900/20 p-3 flex items-start gap-2"
-        >
-          <span className="text-yellow-500 flex-shrink-0">⚠</span>
-          <p className="text-xs text-yellow-700 dark:text-yellow-400 leading-relaxed">
-            Generate voiceovers for at least one language first using the{" "}
-            <strong>Voice</strong> tab, then export here.
-          </p>
+                {(vs.status === "skipped" || vs.status === "error") && vs.reason && (
+                  <p className={`mt-2 text-xs ${vs.status === "error" ? "text-red-600 dark:text-red-400" : "text-amber-600 dark:text-amber-400"}`}>
+                    {vs.reason}
+                  </p>
+                )}
+              </div>
+            );
+          })}
         </div>
-      )}
+
+        <button
+          onClick={handleGenerateAll}
+          disabled={busy || completeCount === 0}
+          className="btn-primary w-full py-2.5 mt-3"
+        >
+          {busy ? (
+            <>
+              <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+              Rendering…
+            </>
+          ) : completeCount === 0 ? (
+            "No language is ready yet"
+          ) : (
+            `Render ${completeCount === 3 ? "all 3 languages" : `${completeCount} ready language${completeCount > 1 ? "s" : ""}`}`
+          )}
+        </button>
+        {completeCount === 0 && (
+          <p className="mt-2 text-xs text-center text-gray-500 dark:text-gray-400">
+            A language is ready once every slide has a voiceover.
+          </p>
+        )}
+      </div>
     </div>
   );
 }

@@ -4,7 +4,12 @@ const {
   listVoices: listVoicesStatic,
 } = require("../services/ttsService");
 const { translateScript } = require("../services/scriptService");
-const { renderVideo, RESOLUTIONS } = require("../services/videoService");
+const { RESOLUTIONS } = require("../services/videoService");
+const {
+  queueVoiceover,
+  queueVideo,
+  getRenderSlides,
+} = require("../services/jobs");
 
 // ─── Scripts ──────────────────────────────────────────────────────────────────
 
@@ -92,57 +97,26 @@ async function previewVoice(req, res) {
 async function generateVoiceoverHandler(req, res) {
   try {
     const { scriptId, voiceId, speed = 1.0, pitch = 0.0 } = req.body;
-
     const script = await Script.findByPk(scriptId);
     if (!script)
-      return res
-        .status(404)
-        .json({ success: false, message: "Script not found" });
+      return res.status(404).json({ success: false, message: "Script not found" });
 
-    // Mark any previous voiceovers for this script as superseded
+    // A newer request supersedes any unfinished one for the same script
     await Voiceover.update(
-      { status: "error" },
-      { where: { script_id: scriptId, status: "processing" } },
+      { status: "error", error_message: "Superseded by a newer request" },
+      { where: { script_id: scriptId, status: ["pending", "processing"] } },
     );
 
-    // Create voiceover record — store voiceId string in voice_name column
     const voiceover = await Voiceover.create({
       script_id: scriptId,
-      voice_name: voiceId, // store voice string name
+      voice_name: voiceId,
       speed,
       pitch,
-      status: "processing",
+      status: "pending",
     });
+    queueVoiceover(voiceover.id);
 
-    // Generate async
-    generateVoiceover({
-      text: script.text,
-      language: script.language,
-      voiceId,
-      speed,
-      pitch,
-      scriptId,
-    })
-      .then(async ({ audioUrl, durationSeconds }) => {
-        await voiceover.update({
-          audio_url: audioUrl,
-          duration_seconds: durationSeconds,
-          status: "ready",
-        });
-        await Slide.update(
-          { duration_seconds: Math.ceil(durationSeconds) },
-          { where: { id: script.slide_id } },
-        );
-      })
-      .catch(async (err) => {
-        console.error("TTS error:", err.message);
-        await voiceover.update({ status: "error", error_message: err.message });
-      });
-
-    res.json({
-      success: true,
-      data: { voiceoverId: voiceover.id, status: "processing" },
-    });
+    res.json({ success: true, data: { voiceoverId: voiceover.id, status: "pending" } });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
@@ -159,114 +133,35 @@ async function getVoiceoverStatus(req, res) {
   }
 }
 
-// Fetch all photo overlays for a set of slide ids, grouped by slide_id, in
-// the descriptor shape videoService expects — ordered so they composite
-// consistently (z_index, then creation order).
-async function fetchOverlaysBySlideId(sequelize, slideIds) {
-  const byId = {};
-  if (slideIds.length === 0) return byId;
-
-  const rows = await sequelize.query(
-    `SELECT slide_id, image_url, x, y, width, height, opacity
-     FROM slide_overlays
-     WHERE slide_id IN (${slideIds.map(() => "?").join(",")})
-     ORDER BY slide_id ASC, z_index ASC, id ASC`,
-    { replacements: slideIds, type: sequelize.QueryTypes.SELECT },
-  );
-
-  for (const row of rows) {
-    if (!byId[row.slide_id]) byId[row.slide_id] = [];
-    byId[row.slide_id].push({
-      path: row.image_url,
-      x: row.x,
-      y: row.y,
-      width: row.width,
-      height: row.height,
-      opacity: row.opacity,
-    });
-  }
-  return byId;
-}
-
 // ─── Video Generation ─────────────────────────────────────────────────────────
+
+function validateResolution(resolution, res) {
+  if (RESOLUTIONS[resolution]) return true;
+  res.status(400).json({
+    success: false,
+    message: `Invalid resolution. Choose one of: ${Object.keys(RESOLUTIONS).join(", ")}`,
+  });
+  return false;
+}
 
 async function generateVideoHandler(req, res) {
   try {
-    const {
-      projectId,
-      language,
-      transition = "none",
-      resolution = "16:9",
-      captions = false,
-    } = req.body;
-    if (!RESOLUTIONS[resolution]) {
+    const { projectId, language, transition = "none", resolution = "16:9", captions = false } = req.body;
+    if (!validateResolution(resolution, res)) return;
+
+    const project = await Project.findOne({ where: { id: projectId, user_id: req.user.id } });
+    if (!project)
+      return res.status(404).json({ success: false, message: "Project not found" });
+
+    // Validate up front so the user gets a clear answer immediately
+    const { slides, missing } = await getRenderSlides(projectId, language);
+    if (slides.length === 0)
+      return res.status(400).json({ success: false, message: "No slides found for this project." });
+    if (missing.length > 0)
       return res.status(400).json({
         success: false,
-        message: `Invalid resolution. Choose one of: ${Object.keys(RESOLUTIONS).join(", ")}`,
+        message: `${missing.length} slide(s) are missing voiceovers: slides ${missing.join(", ")}`,
       });
-    }
-
-    // Use raw SQL to get slides + voiceovers in correct order
-    // This avoids Sequelize association ordering bugs
-    const { sequelize } = require("../config/database");
-
-    // Verify project belongs to user
-    const [projectRow] = await sequelize.query(
-      `SELECT id, status, background_music_url, background_music_volume
-       FROM projects WHERE id = ? AND user_id = ? LIMIT 1`,
-      {
-        replacements: [projectId, req.user.id],
-        type: sequelize.QueryTypes.SELECT,
-      },
-    );
-    if (!projectRow)
-      return res
-        .status(404)
-        .json({ success: false, message: "Project not found" });
-
-    // Get slides ordered correctly
-    const slides = await sequelize.query(
-      `SELECT s.id, s.slide_index, s.image_url, s.duration_seconds,
-              sc.id as script_id, sc.text as script_text,
-              v.id as voiceover_id, v.audio_url, v.duration_seconds as audio_duration
-       FROM slides s
-       LEFT JOIN scripts sc ON sc.slide_id = s.id AND sc.language = ?
-       LEFT JOIN voiceovers v ON v.script_id = sc.id AND v.status = 'ready'
-       WHERE s.project_id = ?
-       ORDER BY s.slide_index ASC`,
-      {
-        replacements: [language, projectId],
-        type: sequelize.QueryTypes.SELECT,
-      },
-    );
-
-    const overlaysBySlideId = await fetchOverlaysBySlideId(
-      sequelize,
-      slides.map((s) => s.id),
-    );
-
-    console.log(
-      `[generateVideo] Found ${slides.length} slides for project ${projectId} lang=${language}`,
-    );
-    slides.forEach((s) =>
-      console.log(
-        `  slide_index=${s.slide_index} has_audio=${!!s.audio_url} audio=${s.audio_url?.split("/").pop()}`,
-      ),
-    );
-
-    // Check all slides have voiceovers
-    const missing = slides.filter((s) => !s.audio_url);
-    if (slides.length === 0) {
-      return res
-        .status(400)
-        .json({ success: false, message: "No slides found for this project." });
-    }
-    if (missing.length > 0) {
-      return res.status(400).json({
-        success: false,
-        message: `${missing.length} slide(s) are missing voiceovers: slides ${missing.map((s) => s.slide_index + 1).join(", ")}`,
-      });
-    }
 
     const video = await Video.create({
       project_id: projectId,
@@ -274,54 +169,12 @@ async function generateVideoHandler(req, res) {
       transition,
       resolution,
       captions: !!captions,
-      status: "processing",
+      status: "pending",
       progress: 0,
     });
+    queueVideo(video.id);
 
-    // Build render data — use audio duration if available, else slide duration
-    const slideRenderData = slides.map((s) => ({
-      imagePath: s.image_url,
-      audioPath: s.audio_url,
-      durationSeconds: s.audio_duration || s.duration_seconds || 5,
-      overlays: overlaysBySlideId[s.id] || [],
-      captionText: s.script_text,
-    }));
-
-    // Kick off async render
-    renderVideo({
-      projectId,
-      language,
-      transition,
-      resolution,
-      captions: !!captions,
-      musicPath: projectRow.background_music_url,
-      musicVolume: projectRow.background_music_volume,
-      slides: slideRenderData,
-      onProgress: async (pct) => {
-        await Video.update({ progress: pct }, { where: { id: video.id } });
-      },
-    })
-      .then(async ({ videoUrl, fileSizeMb, durationSeconds }) => {
-        await video.update({
-          video_url: videoUrl,
-          file_size_mb: fileSizeMb,
-          duration_seconds: durationSeconds,
-          status: "ready",
-          progress: 100,
-        });
-        await sequelize.query("UPDATE projects SET status = ? WHERE id = ?", {
-          replacements: ["ready", projectId],
-        });
-      })
-      .catch(async (err) => {
-        console.error("Video render error:", err.message);
-        await video.update({ status: "error", error_message: err.message });
-      });
-
-    res.json({
-      success: true,
-      data: { videoId: video.id, status: "processing" },
-    });
+    res.json({ success: true, data: { videoId: video.id, status: "pending" } });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
@@ -341,140 +194,40 @@ async function getVideoStatus(req, res) {
 // ── POST /api/videos/generate-all ─────────────────────────────────────────────
 async function generateAllVideosHandler(req, res) {
   try {
-    const {
-      projectId,
-      transition = "none",
-      resolution = "16:9",
-      captions = false,
-    } = req.body;
-    if (!RESOLUTIONS[resolution]) {
-      return res.status(400).json({
-        success: false,
-        message: `Invalid resolution. Choose one of: ${Object.keys(RESOLUTIONS).join(", ")}`,
-      });
-    }
-    const LANGUAGES = ["en", "hi", "mr"];
-    const { sequelize } = require("../config/database");
+    const { projectId, transition = "none", resolution = "16:9", captions = false } = req.body;
+    if (!validateResolution(resolution, res)) return;
 
-    // Verify project ownership
-    const [projectRow] = await sequelize.query(
-      `SELECT id, background_music_url, background_music_volume
-       FROM projects WHERE id = ? AND user_id = ? LIMIT 1`,
-      {
-        replacements: [projectId, req.user.id],
-        type: sequelize.QueryTypes.SELECT,
-      },
-    );
-    if (!projectRow)
-      return res
-        .status(404)
-        .json({ success: false, message: "Project not found" });
-
-    // Get total slide count
-    const [countRow] = await sequelize.query(
-      "SELECT COUNT(*) as total FROM slides WHERE project_id = ?",
-      { replacements: [projectId], type: sequelize.QueryTypes.SELECT },
-    );
-    const totalSlides = parseInt(countRow.total);
+    const project = await Project.findOne({ where: { id: projectId, user_id: req.user.id } });
+    if (!project)
+      return res.status(404).json({ success: false, message: "Project not found" });
 
     const results = {};
-
-    for (const lang of LANGUAGES) {
-      // Get slides with ready voiceovers for this language in correct order
-      const slides = await sequelize.query(
-        `SELECT s.id, s.slide_index, s.image_url, s.duration_seconds,
-                sc.text as script_text,
-                v.audio_url, v.duration_seconds as audio_duration
-         FROM slides s
-         LEFT JOIN scripts sc ON sc.slide_id = s.id AND sc.language = ?
-         LEFT JOIN voiceovers v ON v.script_id = sc.id AND v.status = 'ready'
-         WHERE s.project_id = ?
-         ORDER BY s.slide_index ASC`,
-        { replacements: [lang, projectId], type: sequelize.QueryTypes.SELECT },
-      );
-
-      const readySlides = slides.filter((s) => s.audio_url);
-      const overlaysBySlideId = await fetchOverlaysBySlideId(
-        sequelize,
-        readySlides.map((s) => s.id),
-      );
-
-      if (readySlides.length === 0) {
+    for (const lang of ["en", "hi", "mr"]) {
+      const { slides, missing } = await getRenderSlides(projectId, lang);
+      const ready = slides.length - missing.length;
+      if (ready === 0) {
         results[lang] = { status: "skipped", reason: "No voiceovers ready" };
         continue;
       }
-
-      if (readySlides.length !== totalSlides) {
+      if (missing.length > 0) {
         results[lang] = {
           status: "skipped",
-          reason: `Only ${readySlides.length}/${totalSlides} slides have voiceovers`,
+          reason: `Only ${ready}/${slides.length} slides have voiceovers`,
         };
         continue;
       }
-
       const video = await Video.create({
         project_id: projectId,
         language: lang,
         transition,
         resolution,
         captions: !!captions,
-        status: "processing",
+        status: "pending",
         progress: 0,
       });
-
+      queueVideo(video.id);
+      // Reported as "processing" so existing clients keep polling it
       results[lang] = { status: "processing", videoId: video.id };
-
-      const slideRenderData = readySlides.map((s) => ({
-        imagePath: s.image_url,
-        audioPath: s.audio_url,
-        durationSeconds: parseFloat(
-          s.audio_duration || s.duration_seconds || 5,
-        ),
-        overlays: overlaysBySlideId[s.id] || [],
-        captionText: s.script_text,
-      }));
-
-      console.log(`[generateAll] ${lang}: ${readySlides.length} slides`);
-      slideRenderData.forEach((s, i) =>
-        console.log(
-          `  [${i}] image=${s.imagePath?.split("/").pop()} audio=${s.audioPath?.split("/").pop()} dur=${s.durationSeconds}s`,
-        ),
-      );
-
-      // Fire-and-forget
-      (async () => {
-        try {
-          const { videoUrl, fileSizeMb, durationSeconds } = await renderVideo({
-            projectId,
-            language: lang,
-            transition,
-            resolution,
-            captions: !!captions,
-            musicPath: projectRow.background_music_url,
-            musicVolume: projectRow.background_music_volume,
-            slides: slideRenderData,
-            onProgress: async (pct) => {
-              await Video.update(
-                { progress: pct },
-                { where: { id: video.id } },
-              );
-            },
-          });
-          await video.update({
-            video_url: videoUrl,
-            file_size_mb: fileSizeMb,
-            duration_seconds: durationSeconds,
-            status: "ready",
-            progress: 100,
-          });
-          await sequelize.query("UPDATE projects SET status = ? WHERE id = ?", {
-            replacements: ["ready", projectId],
-          });
-        } catch (err) {
-          console.error(`[generateAll] Error [${lang}]:`, err.message);
-          await video.update({ status: "error", error_message: err.message });
-        }
-      })();
     }
 
     res.json({ success: true, data: results });

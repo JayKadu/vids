@@ -1,8 +1,7 @@
 const path = require("path");
 const { unlink } = require("fs/promises");
-const { Project, Slide, Script } = require("../models");
-const { extractSlides, extractNotes } = require("../services/pptxService");
-const { generateScript } = require("../services/scriptService");
+const { Project, Slide } = require("../models");
+const { queueImport } = require("../services/jobs");
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:5001";
 
@@ -78,65 +77,22 @@ async function uploadPptx(req, res) {
         .status(400)
         .json({ success: false, message: "No file uploaded" });
 
+    // Conversion (LibreOffice → PNG, notes, AI scripts) can take minutes for
+    // big decks, so it runs as a background job. Clients poll the project
+    // until its status leaves "processing" ("draft" = done, "error" = failed).
     await project.update({
       status: "processing",
       pptx_url: `${BASE_URL}/uploads/pptx/${req.file.filename}`,
     });
+    queueImport(project.id);
 
-    const slideData = await extractSlides(req.file.path, project.id);
-    const notes = await extractNotes(req.file.path);
-
-    for (const s of slideData) {
-      const slide = await Slide.create({
-        project_id: project.id,
-        slide_index: s.index,
-        image_url: s.imageUrl,
-        duration_seconds: 5,
-        notes: notes[s.index] || "",
-      });
-
-      // Auto-generate English script
-      let scriptText = notes[s.index] || `This is slide ${s.index + 1}.`;
-      const hasAnthropicKey =
-        process.env.ANTHROPIC_API_KEY &&
-        process.env.ANTHROPIC_API_KEY !== "your_anthropic_api_key";
-      if (hasAnthropicKey) {
-        try {
-          scriptText = await generateScript({
-            notes: notes[s.index] || "",
-            slideTitle: `Slide ${s.index + 1}`,
-            slideIndex: s.index,
-            totalSlides: slideData.length,
-            language: "en",
-            targetSeconds: 30,
-          });
-        } catch (e) {
-          console.warn("Auto-script generation failed:", e.message);
-        }
-      }
-
-      await Script.create({
-        slide_id: slide.id,
-        language: "en",
-        text: scriptText,
-        is_auto_generated: true,
-      });
-    }
-
-    await project.update({
-      status: "draft",
-      total_slides: slideData.length,
-      thumbnail_url: slideData[0]?.imageUrl || null,
-    });
-
-    res.json({
+    res.status(202).json({
       success: true,
-      message: `${slideData.length} slides extracted`,
-      data: { project_id: project.id, slide_count: slideData.length },
+      message: "Upload received — converting slides",
+      data: { project_id: project.id, status: "processing" },
     });
   } catch (err) {
     console.error("Upload error:", err);
-    // Don't leave the project stuck on "processing" forever
     await Project.update(
       { status: "error" },
       { where: { id: req.params.id, user_id: req.user.id } },
@@ -145,7 +101,6 @@ async function uploadPptx(req, res) {
   }
 }
 
-// POST /api/projects/:id/music — upload/replace the project's background track
 async function uploadMusic(req, res) {
   try {
     const project = await Project.findOne({

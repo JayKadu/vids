@@ -10,7 +10,7 @@ const MAX_PPTX_MB = 100; // matches backend multer limit
 
 const STATUS = {
   draft: { label: "Draft", pill: "bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-300", dot: "bg-gray-400" },
-  processing: { label: "Processing", pill: "bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-400", dot: "bg-amber-500 animate-pulse" },
+  processing: { label: "Converting", pill: "bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-400", dot: "bg-amber-500 animate-pulse" },
   ready: { label: "Ready", pill: "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-400", dot: "bg-emerald-500" },
   error: { label: "Error", pill: "bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-400", dot: "bg-red-500" },
 };
@@ -317,6 +317,7 @@ function NewProjectModal({ onClose, onCreated }) {
           setProgress(pct);
           if (pct >= 100) setStage("processing");
         });
+        // Slides are converted in the background; the editor shows progress.
       }
       onCreated(projectId);
     } catch (err) {
@@ -329,7 +330,7 @@ function NewProjectModal({ onClose, onCreated }) {
   const stageLabel = {
     creating: "Creating project…",
     uploading: `Uploading… ${progress}%`,
-    processing: "Converting slides — this can take a minute for big decks…",
+    processing: "Upload complete — opening the editor…",
   }[stage];
 
   return (
@@ -499,6 +500,19 @@ export default function Dashboard() {
     loadProjects();
     authAPI.me().then((r) => setUser(r.data.data)).catch(() => {});
   }, []);
+
+  // Refresh cards while any deck is still converting in the background
+  const anyProcessing = projects.some((p) => p.status === "processing");
+  useEffect(() => {
+    if (!anyProcessing) return;
+    const t = setInterval(() => {
+      projectsAPI
+        .list()
+        .then((r) => setProjects(r.data.data || []))
+        .catch(() => {});
+    }, 5000);
+    return () => clearInterval(t);
+  }, [anyProcessing]);
 
   useEffect(() => {
     try {

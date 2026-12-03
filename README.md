@@ -10,8 +10,9 @@ ffmpeg.
 > **TL;DR for new developers** — React (Vite) frontend talks to an Express API.
 > The API stores everything in MySQL via Sequelize, shells out to LibreOffice,
 > `edge-tts` and ffmpeg to do the heavy lifting, and writes all media to
-> `backend/uploads/`, which it serves statically. Long-running work (TTS, video
-> rendering) runs in the background and the frontend polls for status.
+> `backend/uploads/`, which it serves statically. Long-running work (PPTX import,
+> TTS, video rendering) goes through a MySQL-backed job queue that survives
+> restarts; the frontend polls for status.
 
 ---
 
@@ -77,22 +78,25 @@ ffmpeg.
      script is either Claude-generated from the notes (`scriptService`) or,
      with no API key, the raw notes / a placeholder.
    - The project status returns to `draft`, and the first slide becomes the thumbnail.
-   - ⚠️ This runs **inside the HTTP request**, so large decks keep the request
-     open until conversion is done (the UI shows "Converting slides…").
+   - The upload request returns `202` as soon as the file is saved; conversion
+     runs as a background `import` job. The editor shows "Converting your
+     slides…" and polls until the project leaves `processing`. Uploading a new
+     deck to an existing project replaces its slides.
 
 2. **Edit scripts** (`PUT /api/scripts/:id`, `POST /api/scripts/:id/translate`)
    - One `Script` per slide per language (`en`, `hi`, `mr`).
 
 3. **Generate voiceovers** (`POST /api/voiceovers/generate`)
-   - The API creates a `Voiceover` row with status `processing`, returns immediately,
-     and runs `edge-tts` in the background (`ttsService`).
+   - The API creates a `Voiceover` row with status `pending`, returns immediately,
+     and queues a `tts` job that runs `edge-tts` (`ttsService`).
    - On success it stores the MP3 URL and duration, and **sets the slide's
      duration to the audio length**, so slides stay as long as their narration.
    - The frontend polls `GET /api/voiceovers/:id/status` every 2 s.
 
 4. **Render video** (`POST /api/videos/generate` or `/generate-all`)
-   - A `Video` row is created (`processing`, `progress` 0–100) and rendering
-     happens in the background in `videoService.renderVideo`:
+   - The API checks every slide has a voiceover (`400` with the slide numbers
+     if not), creates a `Video` row (`pending`), and queues a `render` job that
+     runs `videoService.renderVideo` (`progress` 0–100):
      1. Each slide → its own MP4 segment: slide image scaled onto the chosen
         canvas, photo overlays and the caption band composited on top, and its
         voiceover as audio.
@@ -102,6 +106,23 @@ ffmpeg.
      on top the same way as photo overlays, so this works with ffmpeg builds
      that lack libass/freetype.
    - The frontend polls `GET /api/videos/:id/status` every 3 s for progress.
+
+### Background jobs
+
+`services/jobQueue.js` is a small in-process queue with a concurrency limit per
+job type; `services/jobs.js` holds the jobs themselves. There's no Redis —
+MySQL is the source of truth. Each job is a row (`voiceovers`, `videos`, or a
+`projects` row in `processing`) that stores every input it needs, and its
+status moves `pending` → `processing` → `ready`/`error`.
+
+On startup, `recoverJobs()` re-queues every row left `pending`/`processing` by
+the last run, so a restart or crash never leaves work stuck.
+
+| Queue | Default concurrency | Env override |
+| --- | --- | --- |
+| `tts` | 3 | `TTS_CONCURRENCY` |
+| `render` (ffmpeg) | 1 | `RENDER_CONCURRENCY` |
+| `import` (LibreOffice) | 1 | `IMPORT_CONCURRENCY` |
 
 ### Frontend at a glance
 
@@ -190,6 +211,8 @@ files/
 │           ├── ttsService.js       edge-tts wrapper + duration probe
 │           ├── videoService.js     segment render, overlays, xfade, music mix
 │           ├── captionService.js   caption band PNGs via sharp
+│           ├── jobQueue.js         in-process queue, per-type concurrency
+│           ├── jobs.js             TTS / render / import jobs + restart recovery
 │           ├── settingsService.js  read/write `settings` table
 │           └── transitionService.js  (legacy — not used by videoService)
 └── frontend/
@@ -208,6 +231,7 @@ files/
         │   └── Admin.jsx
         ├── components/
         │   ├── AuthLayout.jsx         split-screen auth shell, Logo, PasswordInput
+        │   ├── AppHeader.jsx          top bar for Profile / Admin
         │   ├── Toaster.jsx            toasts + confirm dialog
         │   ├── Voice/VoicePanel.jsx   language, voice, speed/pitch, generate
         │   ├── Script/ScriptEditor.jsx per-language editor + translate
@@ -319,6 +343,7 @@ after what it adds and is meant to be run once.
 | `BASE_URL` | `http://localhost:5001` | Prefix for every media URL stored in the DB |
 | `FRONTEND_URL` | `http://localhost:3000` | CORS origin |
 | `ANTHROPIC_API_KEY` | — | Optional. Enables AI script generation & translation. |
+| `TTS_CONCURRENCY` / `RENDER_CONCURRENCY` / `IMPORT_CONCURRENCY` | `3` / `1` / `1` | Parallel background jobs per type |
 
 `frontend/.env.local`: `VITE_API_URL=http://localhost:5001/api`.
 In development, Vite also proxies `/api` and `/uploads` to the backend (`frontend/vite.config.js`).
@@ -386,7 +411,7 @@ Responses are shaped `{ success, data | message }`.
 | **Projects** | | |
 | GET / POST | `/projects` | List / create |
 | GET / DELETE | `/projects/:id` | Project with slides, scripts, voiceovers, overlays / delete |
-| POST | `/projects/:id/upload` | Upload `.pptx` (multipart `file`) |
+| POST | `/projects/:id/upload` | Upload `.pptx` (multipart `file`) → `202`; poll the project until `status` leaves `processing` |
 | POST / PUT / DELETE | `/projects/:id/music` | Upload / set volume / remove background music |
 | **Slides & overlays** | | |
 | GET | `/slides/:id` | Single slide |
@@ -421,12 +446,11 @@ Responses are shaped `{ success, data | message }`.
 
 ## Known gaps & gotchas
 
-- **Background jobs live in memory.** TTS and rendering are un-awaited promises
-  inside the API process. If the server restarts mid-job, the row stays
-  `processing` forever. `bull` is in `package.json` but not wired up yet; it's
-  the natural next step.
-- **PPTX conversion is synchronous.** Very large decks can hit proxy or nginx
-  timeouts. Moving it to a background job with status polling would fix this.
+- **Jobs run inside the API process.** They resume after a restart, but you
+  can't scale them out to separate worker machines. If you need that, swap
+  `jobQueue.js` for Bull + Redis; the job functions in `jobs.js` stay as they are.
+- A job that crashes the whole process (for example, ffmpeg running out of memory) is retried on
+  every boot. Mark its row `error` by hand if that happens.
 - **Project `status`** goes `processing` → `draft` on upload (or `error` if
   conversion fails) and becomes `ready` once any video renders.
 - `npm run db:migrate` / `db:seed` point to `src/scripts/`, which doesn't exist.
@@ -463,8 +487,8 @@ brew services list | grep mysql
 **Login page says "Can't reach the server"**: the backend isn't running on
 `:5001`, or `VITE_API_URL` points somewhere else.
 
-**A voiceover or video is stuck on "processing"**: the backend probably
-restarted mid-job (see Known gaps). Generate it again.
+**A voiceover or video is stuck on "processing"**: restart the backend. It
+resumes unfinished jobs on boot. Check the backend log for the job's error.
 
 **Apple Silicon: Homebrew not on PATH after install.** Add this to `~/.zshrc`:
 

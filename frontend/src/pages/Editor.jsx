@@ -333,6 +333,27 @@ export default function EditorPage() {
     return () => ro.disconnect();
   }, [loading, slides.length > 0]);
 
+  // PPTX conversion runs in the background — poll until it finishes
+  const importStatus = project?.status;
+  useEffect(() => {
+    if (importStatus !== "processing") return;
+    const t = setInterval(async () => {
+      try {
+        const r = await projectsAPI.get(id);
+        const p = r.data.data;
+        if (p.status !== "processing") {
+          setProject(p);
+          setSlides(p.slides || []);
+          if (p.status === "error") toast.error("We couldn't convert that deck. Check that it opens in PowerPoint, then try again.", { title: "Import failed" });
+          else toast.success(`${p.slides?.length || 0} slides imported`);
+        }
+      } catch {
+        /* keep polling */
+      }
+    }, 3000);
+    return () => clearInterval(t);
+  }, [importStatus, id]);
+
   async function handleEditorPptxUpload(file) {
     if (!file) return;
     if (!/\.pptx$/i.test(file.name)) {
@@ -342,8 +363,7 @@ export default function EditorPage() {
     setPptxUploadPct(0);
     try {
       await projectsAPI.uploadPptx(id, file, (pct) => setPptxUploadPct(pct));
-      await loadProject();
-      toast.success("Slides imported");
+      await loadProject(); // status is now "processing" → the poller takes over
     } catch (err) {
       toast.error(
         "Upload failed: " + (err.response?.data?.message || err.message),
@@ -900,8 +920,26 @@ export default function EditorPage() {
             backgroundSize: "22px 22px",
           }}
         >
-          {slides.length === 0 ? (
+          {slides.length === 0 && importStatus === "processing" ? (
             <div className="card max-w-md w-full p-8 text-center shadow-xl">
+              <div className="w-14 h-14 mx-auto rounded-2xl bg-gradient-to-br from-blue-600 to-violet-600 text-white flex items-center justify-center shadow-lg shadow-blue-600/30">
+                <span className="w-6 h-6 border-[3px] border-white/40 border-t-white rounded-full animate-spin" />
+              </div>
+              <h2 className="mt-4 text-lg font-bold text-gray-900 dark:text-white">Converting your slides…</h2>
+              <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                We're turning each slide into an image and drafting narration from your speaker notes. Big decks can take a few minutes — you can leave this page and come back.
+              </p>
+              <div className="mt-6 h-2 rounded-full bg-gray-100 dark:bg-gray-700 overflow-hidden">
+                <div className="h-full w-1/3 rounded-full bg-gradient-to-r from-blue-600 to-violet-600 animate-indeterminate" />
+              </div>
+            </div>
+          ) : slides.length === 0 ? (
+            <div className="card max-w-md w-full p-8 text-center shadow-xl">
+              {importStatus === "error" && (
+                <p className="mb-5 text-sm text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg px-3 py-2">
+                  The last upload couldn't be converted. Make sure it's a valid .pptx that opens in PowerPoint, then try again.
+                </p>
+              )}
               <div className="w-14 h-14 mx-auto rounded-2xl bg-gradient-to-br from-blue-600 to-violet-600 text-white flex items-center justify-center shadow-lg shadow-blue-600/30">
                 <Icon name="upload" className="w-6 h-6" />
               </div>

@@ -464,8 +464,10 @@ export default function VoicePanel() {
         <div className="rounded-xl border border-gray-200 dark:border-gray-800 p-3 space-y-2.5">
           <div className="flex items-center justify-between">
             <p className="text-xs font-semibold text-gray-700 dark:text-gray-300">Slide {activeSlide.slide_index + 1}</p>
-            {activeVo?.status === "processing" ? (
-              <span className="text-[11px] text-amber-600 dark:text-amber-400">Generating…</span>
+            {activeVo?.status === "processing" || activeVo?.status === "pending" ? (
+              <span className="text-[11px] text-amber-600 dark:text-amber-400">
+                {activeVo.status === "pending" ? "Queued…" : "Generating…"}
+              </span>
             ) : activeVo?.status === "error" ? (
               <span className="text-[11px] text-red-500" title={activeVo.error}>Last attempt failed</span>
             ) : activeReadyVo ? (

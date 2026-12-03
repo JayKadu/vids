@@ -2,6 +2,7 @@ import { useEffect, useState, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import api, { authAPI } from "../services/api";
 import { toast, confirmDialog } from "../store/toastStore";
+import AppHeader from "../components/AppHeader";
 
 const PASSWORD_REGEX =
   /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>/?`~]).{8,}$/;
@@ -30,7 +31,7 @@ const ROLE_COLORS = {
 function StatCard({ label, value, icon, color }) {
   return (
     <div
-      className={`bg-white dark:bg-gray-800 rounded-2xl border border-gray-200 dark:border-gray-700 p-5 flex items-center gap-4`}
+      className="card p-5 flex items-center gap-4"
     >
       <div
         className={`w-12 h-12 rounded-xl flex items-center justify-center text-2xl ${color}`}
@@ -101,22 +102,22 @@ function CreateUserModal({ onClose, onCreated }) {
   }
 
   return (
-    <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
-      <div className="bg-white rounded-2xl w-full max-w-md shadow-xl p-6">
+    <div className="fixed inset-0 bg-gray-950/50 backdrop-blur-sm flex items-center justify-center z-50 p-4 animate-fade-in">
+      <div className="card w-full max-w-md shadow-2xl p-6 animate-pop-in">
         <div className="flex items-center justify-between mb-5">
           <h2 className="text-lg font-semibold text-gray-900">
             Create New User
           </h2>
           <button
             onClick={onClose}
-            className="text-gray-400 hover:text-gray-600 text-xl"
+            className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 text-xl"
           >
             ✕
           </button>
         </div>
 
         {apiErr && (
-          <div className="bg-red-50 text-red-700 text-sm px-3 py-2 rounded-lg mb-4 border border-red-100">
+          <div className="bg-red-50 dark:bg-red-900/20 text-red-700 dark:text-red-300 text-sm px-3 py-2 rounded-lg mb-4 border border-red-200 dark:border-red-800">
             {apiErr}
           </div>
         )}
@@ -124,13 +125,13 @@ function CreateUserModal({ onClose, onCreated }) {
         <form onSubmit={handleSubmit} className="space-y-3" noValidate>
           {/* Name */}
           <div>
-            <label className="block text-xs font-medium text-gray-600 mb-1">
+            <label className="label">
               Full name
             </label>
             <input
               value={form.name}
               onChange={(e) => field("name", e.target.value)}
-              className={`w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 ${errors.name ? "border-red-300" : "border-gray-200"}`}
+              className={`input ${errors.name ? "input-error" : ""}`}
               placeholder="Full name"
             />
             {errors.name && (
@@ -140,14 +141,14 @@ function CreateUserModal({ onClose, onCreated }) {
 
           {/* Email */}
           <div>
-            <label className="block text-xs font-medium text-gray-600 mb-1">
+            <label className="label">
               Email
             </label>
             <input
               type="email"
               value={form.email}
               onChange={(e) => field("email", e.target.value)}
-              className={`w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 ${errors.email ? "border-red-300" : "border-gray-200"}`}
+              className={`input ${errors.email ? "input-error" : ""}`}
               placeholder="user@example.com"
             />
             {errors.email && (
@@ -157,7 +158,7 @@ function CreateUserModal({ onClose, onCreated }) {
 
           {/* Password */}
           <div>
-            <label className="block text-xs font-medium text-gray-600 mb-1">
+            <label className="label">
               Password
             </label>
             <div className="relative">
@@ -165,7 +166,7 @@ function CreateUserModal({ onClose, onCreated }) {
                 type={showPw ? "text" : "password"}
                 value={form.password}
                 onChange={(e) => field("password", e.target.value)}
-                className={`w-full border rounded-lg px-3 py-2 text-sm pr-10 focus:outline-none focus:ring-2 focus:ring-blue-500 ${errors.password ? "border-red-300" : "border-gray-200"}`}
+                className={`input pr-10 ${errors.password ? "input-error" : ""}`}
                 placeholder="Strong password"
               />
               <button
@@ -216,13 +217,13 @@ function CreateUserModal({ onClose, onCreated }) {
 
           {/* Role */}
           <div>
-            <label className="block text-xs font-medium text-gray-600 mb-1">
+            <label className="label">
               Role
             </label>
             <select
               value={form.role}
               onChange={(e) => field("role", e.target.value)}
-              className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className="input"
             >
               <option value="customer">Customer</option>
               <option value="admin">Admin</option>
@@ -233,14 +234,14 @@ function CreateUserModal({ onClose, onCreated }) {
             <button
               type="button"
               onClick={onClose}
-              className="flex-1 py-2.5 border border-gray-200 rounded-lg text-sm text-gray-600 hover:bg-gray-50 transition"
+              className="btn-secondary flex-1"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={loading}
-              className="flex-1 py-2.5 bg-blue-600 text-white rounded-lg text-sm font-medium hover:bg-blue-700 disabled:opacity-50 transition"
+              className="btn-primary flex-1"
             >
               {loading ? "Creating…" : "Create User"}
             </button>
@@ -394,33 +395,14 @@ export default function AdminPage() {
     : "A";
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
-      {/* Nav */}
-      <header className="bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 px-6 py-3 flex items-center gap-4">
-        <div className="flex items-center gap-2">
-          <div className="w-7 h-7 bg-blue-600 rounded-md flex items-center justify-center text-white text-sm font-bold">
-            V
-          </div>
-          <span className="text-base font-semibold text-gray-900 dark:text-white">
-            VidSync
-          </span>
-          <span className="ml-1 text-xs bg-purple-100 text-purple-700 px-2 py-0.5 rounded-full font-medium">
-            Admin
-          </span>
-        </div>
-        <div className="flex-1" />
-        <button
-          onClick={() => navigate("/")}
-          className="text-sm text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200 transition flex items-center gap-1"
-        >
-          ← Back to Dashboard
-        </button>
-        <div className="w-8 h-8 rounded-full bg-purple-600 flex items-center justify-center text-white text-xs font-bold">
-          {initials}
-        </div>
-      </header>
+    <div className="min-h-screen bg-gray-50 dark:bg-gray-950 transition-colors">
+      <AppHeader title="Admin">
+        <span className="hidden sm:inline-flex text-[11px] font-semibold px-2 py-0.5 rounded-full bg-purple-100 text-purple-700 dark:bg-purple-900/40 dark:text-purple-300">
+          Admin
+        </span>
+      </AppHeader>
 
-      <div className="max-w-6xl mx-auto px-6 py-8">
+      <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8">
         <div className="flex items-center justify-between mb-6">
           <div>
             <h1 className="text-2xl font-bold text-gray-900 dark:text-white">
@@ -433,7 +415,7 @@ export default function AdminPage() {
         </div>
 
         {/* Tabs */}
-        <div className="flex gap-1 bg-gray-100 dark:bg-gray-800 rounded-2xl p-1 mb-6 w-fit border border-gray-200 dark:border-gray-700">
+        <div className="flex gap-1 bg-gray-100 dark:bg-gray-800 rounded-xl p-1 mb-6 w-fit max-w-full overflow-x-auto">
           {TABS.map((t) => (
             <button
               key={t.id}
@@ -454,36 +436,36 @@ export default function AdminPage() {
                 label="Total Users"
                 value={stats?.totalUsers}
                 icon="👥"
-                color="bg-blue-50"
+                color="bg-blue-50 dark:bg-blue-900/30"
               />
               <StatCard
                 label="Customers"
                 value={stats?.customerCount}
                 icon="🙋"
-                color="bg-green-50"
+                color="bg-green-50 dark:bg-green-900/30"
               />
               <StatCard
                 label="Admins"
                 value={stats?.adminCount}
                 icon="🛡"
-                color="bg-purple-50"
+                color="bg-purple-50 dark:bg-purple-900/30"
               />
               <StatCard
                 label="Total Projects"
                 value={stats?.totalProjects}
                 icon="🎬"
-                color="bg-orange-50"
+                color="bg-orange-50 dark:bg-orange-900/30"
               />
             </div>
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              <div className="bg-white rounded-2xl border border-gray-200 p-5">
+              <div className="card p-5">
                 <h3 className="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-3">
                   Quick Actions
                 </h3>
                 <div className="space-y-2">
                   <button
                     onClick={() => setTab("users")}
-                    className="w-full flex items-center gap-3 p-3 rounded-xl border border-gray-100 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-700 transition text-left"
+                    className="w-full flex items-center gap-3 p-3 rounded-xl border border-gray-100 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-800 transition text-left"
                   >
                     <span className="text-lg">👥</span>
                     <div>
@@ -498,7 +480,7 @@ export default function AdminPage() {
                   </button>
                   <button
                     onClick={() => setTab("projects")}
-                    className="w-full flex items-center gap-3 p-3 rounded-xl border border-gray-100 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-700 transition text-left"
+                    className="w-full flex items-center gap-3 p-3 rounded-xl border border-gray-100 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-800 transition text-left"
                   >
                     <span className="text-lg">🎬</span>
                     <div>
@@ -513,7 +495,7 @@ export default function AdminPage() {
                   </button>
                 </div>
               </div>
-              <div className="bg-white rounded-2xl border border-gray-200 p-5">
+              <div className="card p-5">
                 <h3 className="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-3">
                   Videos Generated
                 </h3>
@@ -537,12 +519,12 @@ export default function AdminPage() {
           <div className="space-y-4">
             {/* Toolbar */}
             <div className="flex flex-wrap items-center gap-3">
-              <div className="relative flex-1 min-w-48 relative">
+              <div className="relative flex-1 min-w-48">
                 <input
                   value={userSearch}
                   onChange={(e) => setUserSearch(e.target.value)}
                   placeholder="Search by name or email…"
-                  className="w-full border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white rounded-lg pl-9 pr-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  className="input pl-9 py-2"
                 />
                 <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 text-sm">
                   🔍
@@ -551,7 +533,7 @@ export default function AdminPage() {
               <select
                 value={userRole}
                 onChange={(e) => setUserRole(e.target.value)}
-                className="border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                className="input w-auto py-2 cursor-pointer"
               >
                 <option value="">All roles</option>
                 <option value="customer">Customer</option>
@@ -559,7 +541,7 @@ export default function AdminPage() {
               </select>
               <button
                 onClick={() => setShowCreateModal(true)}
-                className="px-4 py-2 bg-blue-600 text-white text-sm rounded-lg hover:bg-blue-700 transition font-medium flex items-center gap-2"
+                className="btn-primary"
               >
                 + New User
               </button>
@@ -570,10 +552,10 @@ export default function AdminPage() {
             </p>
 
             {/* Table */}
-            <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-200 dark:border-gray-700 overflow-hidden">
+            <div className="card overflow-hidden">
               <table className="w-full text-sm">
                 <thead>
-                  <tr className="border-b border-gray-100 dark:border-gray-700 bg-gray-50 dark:bg-gray-900/50">
+                  <tr className="border-b border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-900/60">
                     <th className="text-left px-5 py-3 text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wide">
                       User
                     </th>
@@ -615,7 +597,7 @@ export default function AdminPage() {
                       return (
                         <tr
                           key={user.id}
-                          className="border-b border-gray-50 hover:bg-gray-50 transition"
+                          className="border-b border-gray-100 dark:border-gray-800 last:border-0 hover:bg-gray-50 dark:hover:bg-gray-800/60 transition"
                         >
                           <td className="px-5 py-3">
                             <div className="flex items-center gap-3">
@@ -678,7 +660,7 @@ export default function AdminPage() {
                             {!isMe && (
                               <button
                                 onClick={() => handleDeleteUser(user.id)}
-                                className="text-xs text-red-500 hover:text-red-700 hover:bg-red-50 px-2 py-1 rounded-lg transition"
+                                className="text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 px-2 py-1 rounded-lg transition"
                               >
                                 Delete
                               </button>
@@ -708,12 +690,12 @@ export default function AdminPage() {
           <div className="space-y-4">
             {/* Toolbar */}
             <div className="flex flex-wrap items-center gap-3">
-              <div className="relative flex-1 min-w-48 relative">
+              <div className="relative flex-1 min-w-48">
                 <input
                   value={projSearch}
                   onChange={(e) => setProjSearch(e.target.value)}
                   placeholder="Search by project title…"
-                  className="w-full border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white rounded-lg pl-9 pr-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  className="input pl-9 py-2"
                 />
                 <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 text-sm">
                   🔍
@@ -722,7 +704,7 @@ export default function AdminPage() {
               <select
                 value={projStatus}
                 onChange={(e) => setProjStatus(e.target.value)}
-                className="border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                className="input w-auto py-2 cursor-pointer"
               >
                 <option value="">All statuses</option>
                 <option value="draft">Draft</option>
@@ -736,10 +718,10 @@ export default function AdminPage() {
               {projTotal} projects
             </p>
 
-            <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-200 dark:border-gray-700 overflow-hidden">
+            <div className="card overflow-hidden">
               <table className="w-full text-sm">
                 <thead>
-                  <tr className="border-b border-gray-100 dark:border-gray-700 bg-gray-50 dark:bg-gray-900/50">
+                  <tr className="border-b border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-900/60">
                     <th className="text-left px-5 py-3 text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wide">
                       Project
                     </th>
@@ -775,7 +757,7 @@ export default function AdminPage() {
                     projects.map((proj) => (
                       <tr
                         key={proj.id}
-                        className="border-b border-gray-50 hover:bg-gray-50 transition"
+                        className="border-b border-gray-100 dark:border-gray-800 last:border-0 hover:bg-gray-50 dark:hover:bg-gray-800/60 transition"
                       >
                         <td className="px-5 py-3">
                           <div className="flex items-center gap-3">
@@ -786,7 +768,7 @@ export default function AdminPage() {
                                 alt=""
                               />
                             ) : (
-                              <div className="w-12 h-8 rounded bg-gray-100 flex items-center justify-center text-base">
+                              <div className="w-12 h-8 rounded bg-gray-100 dark:bg-gray-800 flex items-center justify-center text-base">
                                 📊
                               </div>
                             )}
@@ -827,7 +809,7 @@ export default function AdminPage() {
                         <td className="px-4 py-3">
                           <button
                             onClick={() => handleDeleteProject(proj.id)}
-                            className="text-xs text-red-500 hover:text-red-700 hover:bg-red-50 px-2 py-1 rounded-lg transition"
+                            className="text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 px-2 py-1 rounded-lg transition"
                           >
                             Delete
                           </button>
@@ -996,7 +978,7 @@ export default function AdminPage() {
                         });
                       }
                     }}
-                    className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white text-sm font-medium rounded-lg transition-colors"
+                    className="btn-danger"
                   >
                     🚪 Force Logout All Users
                   </button>
