@@ -10,16 +10,27 @@ const {
   queueVideo,
   getRenderSlides,
 } = require("../services/jobs");
+const {
+  ownsProject,
+  ownsScript,
+  ownsVoiceover,
+  ownsVideo,
+  notFound,
+  LANGUAGES,
+} = require("../middleware/ownership");
 
 // ─── Scripts ──────────────────────────────────────────────────────────────────
 
 async function updateScript(req, res) {
   try {
-    const { text, language } = req.body;
+    const { text } = req.body;
+    if (typeof text !== "string")
+      return res.status(400).json({ success: false, message: "text is required" });
+    if (!(await ownsScript(req.params.id, req.user.id))) return notFound(res);
     const script = await Script.findByPk(req.params.id);
-    if (!script)
-      return res.status(404).json({ success: false, message: "Not found" });
-    await script.update({ text, language, is_auto_generated: false });
+    if (!script) return notFound(res);
+    // Language is fixed at creation (one script per slide+language)
+    await script.update({ text, is_auto_generated: false });
     res.json({ success: true, data: script });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
@@ -29,6 +40,9 @@ async function updateScript(req, res) {
 async function translateScriptHandler(req, res) {
   try {
     const { targetLang } = req.body;
+    if (!LANGUAGES.includes(targetLang))
+      return res.status(400).json({ success: false, message: "Unsupported language" });
+    if (!(await ownsScript(req.params.id, req.user.id))) return notFound(res);
     const sourceScript = await Script.findByPk(req.params.id);
     if (!sourceScript)
       return res.status(404).json({ success: false, message: "Not found" });
@@ -96,7 +110,11 @@ async function previewVoice(req, res) {
  */
 async function generateVoiceoverHandler(req, res) {
   try {
-    const { scriptId, voiceId, speed = 1.0, pitch = 0.0 } = req.body;
+    const { scriptId, voiceId } = req.body;
+    const speed = Math.min(2, Math.max(0.5, Number(req.body.speed) || 1.0));
+    const pitch = Math.min(20, Math.max(-20, Number(req.body.pitch) || 0));
+    if (!scriptId || !(await ownsScript(scriptId, req.user.id)))
+      return notFound(res, "Script not found");
     const script = await Script.findByPk(scriptId);
     if (!script)
       return res.status(404).json({ success: false, message: "Script not found" });
@@ -124,6 +142,7 @@ async function generateVoiceoverHandler(req, res) {
 
 async function getVoiceoverStatus(req, res) {
   try {
+    if (!(await ownsVoiceover(req.params.id, req.user.id))) return notFound(res);
     const vo = await Voiceover.findByPk(req.params.id);
     if (!vo)
       return res.status(404).json({ success: false, message: "Not found" });
@@ -134,6 +153,8 @@ async function getVoiceoverStatus(req, res) {
 }
 
 // ─── Video Generation ─────────────────────────────────────────────────────────
+
+const TRANSITIONS = ["none", "fade", "slide", "zoom", "wipe", "blur"];
 
 function validateResolution(resolution, res) {
   if (RESOLUTIONS[resolution]) return true;
@@ -147,7 +168,11 @@ function validateResolution(resolution, res) {
 async function generateVideoHandler(req, res) {
   try {
     const { projectId, language, transition = "none", resolution = "16:9", captions = false } = req.body;
+    if (!LANGUAGES.includes(language))
+      return res.status(400).json({ success: false, message: "Unsupported language" });
     if (!validateResolution(resolution, res)) return;
+    if (!TRANSITIONS.includes(transition))
+      return res.status(400).json({ success: false, message: "Unsupported transition" });
 
     const project = await Project.findOne({ where: { id: projectId, user_id: req.user.id } });
     if (!project)
@@ -182,6 +207,7 @@ async function generateVideoHandler(req, res) {
 
 async function getVideoStatus(req, res) {
   try {
+    if (!(await ownsVideo(req.params.id, req.user.id))) return notFound(res);
     const video = await Video.findByPk(req.params.id);
     if (!video)
       return res.status(404).json({ success: false, message: "Not found" });
@@ -196,6 +222,8 @@ async function generateAllVideosHandler(req, res) {
   try {
     const { projectId, transition = "none", resolution = "16:9", captions = false } = req.body;
     if (!validateResolution(resolution, res)) return;
+    if (!TRANSITIONS.includes(transition))
+      return res.status(400).json({ success: false, message: "Unsupported transition" });
 
     const project = await Project.findOne({ where: { id: projectId, user_id: req.user.id } });
     if (!project)
@@ -240,6 +268,8 @@ async function generateAllVideosHandler(req, res) {
 // Returns all videos for a project (all languages)
 async function getProjectVideos(req, res) {
   try {
+    if (!(await ownsProject(req.params.projectId, req.user.id)))
+      return notFound(res, "Project not found");
     const videos = await Video.findAll({
       where: { project_id: req.params.projectId },
       order: [["created_at", "DESC"]],

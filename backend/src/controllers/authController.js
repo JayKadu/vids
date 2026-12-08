@@ -2,7 +2,7 @@ const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const { User } = require("../models");
 
-const JWT_SECRET = process.env.JWT_SECRET || "change_this";
+const { JWT_SECRET } = require("../config/jwt");
 const JWT_EXPIRES = process.env.JWT_EXPIRES_IN || "7d";
 
 const EMAIL_REGEX = /^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$/;

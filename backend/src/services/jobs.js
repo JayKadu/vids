@@ -10,7 +10,7 @@ const { Project, Slide, Script, Voiceover, Video } = require("../models");
 const { enqueue } = require("./jobQueue");
 const { generateVoiceover } = require("./ttsService");
 const { renderVideo } = require("./videoService");
-const { extractSlides, extractNotes } = require("./pptxService");
+const { extractSlides, extractNotes, removeSlideDirs } = require("./pptxService");
 const { generateScript } = require("./scriptService");
 
 // ─── Voiceover (TTS) ──────────────────────────────────────────────────────────
@@ -193,6 +193,8 @@ async function runImport(projectId) {
       total_slides: slideData.length,
       thumbnail_url: slideData[0]?.imageUrl || null,
     });
+    // Previous upload's images are no longer referenced
+    if (slideData[0]) await removeSlideDirs(projectId, slideData[0].imageUrl);
   } catch (err) {
     console.error(`[import] project ${projectId}:`, err.message);
     await project.update({ status: "error" }).catch(() => {});

@@ -32,7 +32,10 @@ function getGhostscriptPath() {
  *   3. Verify page count matches expected, delete any blank first page
  */
 async function extractSlides(pptxPath, projectId) {
-  const outDir = path.resolve(path.join(SLIDES_DIR, String(projectId)));
+  // Slide images are served publicly from /uploads, so the folder name has a
+  // random part — knowing a project id isn't enough to fetch its slides.
+  const dirName = `${projectId}_${uuidv4()}`;
+  const outDir = path.resolve(path.join(SLIDES_DIR, dirName));
   const libreoffice = getLibreOfficePath();
   const gs = getGhostscriptPath();
 
@@ -112,7 +115,7 @@ async function extractSlides(pptxPath, projectId) {
     finalSlides.push({
       index: i,
       imagePath: dest,
-      imageUrl: `${BASE_URL}/uploads/slides/${projectId}/slide_${String(i).padStart(3, "0")}.png`,
+      imageUrl: `${BASE_URL}/uploads/slides/${dirName}/slide_${String(i).padStart(3, "0")}.png`,
     });
   }
 
@@ -217,4 +220,21 @@ except Exception as e:
   }
 }
 
-module.exports = { extractSlides, extractNotes };
+/**
+ * Delete a project's slide image folders, except `keepUrl`'s folder.
+ * Matches both the current "<id>_<uuid>" layout and the legacy "<id>" one.
+ */
+async function removeSlideDirs(projectId, keepUrl = null) {
+  const keep = keepUrl ? path.basename(path.dirname(new URL(keepUrl).pathname)) : null;
+  const root = path.resolve(SLIDES_DIR);
+  const entries = await fs.readdir(root).catch(() => []);
+  const id = String(projectId);
+  for (const name of entries) {
+    if (name === keep) continue;
+    if (name === id || name.startsWith(`${id}_`)) {
+      await fs.rm(path.join(root, name), { recursive: true, force: true }).catch(() => {});
+    }
+  }
+}
+
+module.exports = { extractSlides, extractNotes, removeSlideDirs };

@@ -4,7 +4,13 @@ const path = require("path");
 const multer = require("multer");
 const jwt = require("jsonwebtoken");
 const { existsSync, mkdirSync } = require("fs");
+const { randomUUID } = require("crypto");
 require("dotenv").config();
+
+// Throws (and stops the server) if JWT_SECRET is missing or a known default
+const { JWT_SECRET } = require("./config/jwt");
+const { securityHeaders, limiters } = require("./middleware/security");
+const { ownsSlide, notFound, LANGUAGES } = require("./middleware/ownership");
 
 const { testConnection } = require("./config/database");
 const authCtrl = require("./controllers/authController");
@@ -14,13 +20,18 @@ const adminCtrl = require("./controllers/adminController");
 const slideCtrl = require("./controllers/slideController");
 
 const app = express();
+app.disable("x-powered-by");
+// Only enable when running behind a reverse proxy that sets X-Forwarded-For
+// (otherwise clients could spoof their IP and dodge the rate limits).
+if (process.env.TRUST_PROXY) app.set("trust proxy", process.env.TRUST_PROXY);
+app.use(securityHeaders);
 app.use(
   cors({
     origin: process.env.FRONTEND_URL || "http://localhost:3000",
     credentials: true,
   }),
 );
-app.use(express.json());
+app.use(express.json({ limit: "1mb" }));
 
 const UPLOADS = path.resolve("./uploads");
 if (!existsSync(UPLOADS)) mkdirSync(UPLOADS, { recursive: true });
@@ -36,10 +47,7 @@ async function authenticate(req, res, next) {
       .json({ success: false, message: "No token provided" });
   }
   try {
-    const decoded = jwt.verify(
-      header.split(" ")[1],
-      process.env.JWT_SECRET || "change_this",
-    );
+    const decoded = jwt.verify(header.split(" ")[1], JWT_SECRET);
     req.user = decoded;
 
     // ── Session timeout check ──────────────────────────────────────────────
@@ -135,6 +143,11 @@ async function requireAdmin(req, res, next) {
 }
 
 // ── File upload ───────────────────────────────────────────────────────────────
+// Uploaded files are served publicly from /uploads, so names must be
+// unguessable: a random UUID plus the (lower-cased) original extension.
+const randomName = (originalname) =>
+  `${randomUUID()}${path.extname(originalname).toLowerCase().replace(/[^a-z0-9.]/g, "")}`;
+
 const pptxStorage = multer.diskStorage({
   destination: (req, file, cb) => {
     const dir = "./uploads/pptx";
@@ -142,10 +155,7 @@ const pptxStorage = multer.diskStorage({
     cb(null, dir);
   },
   filename: (req, file, cb) =>
-    cb(
-      null,
-      `${Date.now()}_${file.originalname.replace(/[^a-zA-Z0-9._-]/g, "_")}`,
-    ),
+    cb(null, randomName(file.originalname)),
 });
 const uploadPptx = multer({
   storage: pptxStorage,
@@ -164,10 +174,7 @@ const overlayStorage = multer.diskStorage({
     cb(null, dir);
   },
   filename: (req, file, cb) =>
-    cb(
-      null,
-      `${Date.now()}_${file.originalname.replace(/[^a-zA-Z0-9._-]/g, "_")}`,
-    ),
+    cb(null, randomName(file.originalname)),
 });
 const uploadOverlay = multer({
   storage: overlayStorage,
@@ -187,10 +194,7 @@ const musicStorage = multer.diskStorage({
     cb(null, dir);
   },
   filename: (req, file, cb) =>
-    cb(
-      null,
-      `${Date.now()}_${file.originalname.replace(/[^a-zA-Z0-9._-]/g, "_")}`,
-    ),
+    cb(null, randomName(file.originalname)),
 });
 const uploadMusic = multer({
   storage: musicStorage,
@@ -204,10 +208,20 @@ const uploadMusic = multer({
 });
 
 // ── Auth routes ───────────────────────────────────────────────────────────────
-app.post("/api/auth/register", authCtrl.register);
-app.post("/api/auth/login", authCtrl.login);
+app.post("/api/auth/register", limiters.register, authCtrl.register);
+app.post(
+  "/api/auth/login",
+  limiters.loginPerIp,
+  limiters.loginPerAccount,
+  authCtrl.login,
+);
 app.get("/api/auth/me", authenticate, authCtrl.me);
-app.put("/api/auth/password", authenticate, authCtrl.changePassword);
+app.put(
+  "/api/auth/password",
+  authenticate,
+  limiters.passwordChange,
+  authCtrl.changePassword,
+);
 
 // ── Project routes ────────────────────────────────────────────────────────────
 app.get("/api/projects", authenticate, projectCtrl.listProjects);
@@ -236,6 +250,8 @@ app.delete("/api/projects/:id/music", authenticate, projectCtrl.deleteMusic);
 app.get("/api/slides/:id", authenticate, async (req, res) => {
   try {
     const { Slide } = require("./models");
+    if (!(await ownsSlide(req.params.id, req.user.id)))
+      return notFound(res, "Slide not found");
     const slide = await Slide.findByPk(req.params.id, {
       include: [
         {
@@ -279,6 +295,12 @@ app.post("/api/scripts", authenticate, async (req, res) => {
         success: false,
         message: "slide_id, language and text are required",
       });
+    if (!LANGUAGES.includes(language))
+      return res
+        .status(400)
+        .json({ success: false, message: "Unsupported language" });
+    if (!(await ownsSlide(slide_id, req.user.id)))
+      return notFound(res, "Slide not found");
     const [script, created] = await Script.findOrCreate({
       where: { slide_id, language },
       defaults: { text, is_auto_generated: false },

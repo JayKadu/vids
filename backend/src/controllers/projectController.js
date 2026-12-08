@@ -1,5 +1,6 @@
 const path = require("path");
 const { unlink } = require("fs/promises");
+const { removeSlideDirs } = require("../services/pptxService");
 const { Project, Slide } = require("../models");
 const { queueImport } = require("../services/jobs");
 
@@ -195,7 +196,10 @@ async function deleteProject(req, res) {
     });
     if (!project)
       return res.status(404).json({ success: false, message: "Not found" });
+    const projectId = project.id;
     await project.destroy();
+    // Slide images live at public URLs — don't leave them behind
+    removeSlideDirs(projectId).catch(() => {});
     res.json({ success: true, message: "Deleted" });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });

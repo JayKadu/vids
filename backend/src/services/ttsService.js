@@ -1,10 +1,14 @@
-const { exec } = require("child_process");
+const { exec, execFile } = require("child_process");
 const util = require("util");
 const path = require("path");
 const fs = require("fs").promises;
 const { existsSync, mkdirSync } = require("fs");
 const { v4: uuidv4 } = require("uuid");
 const execAsync = util.promisify(exec);
+const execFileAsync = util.promisify(execFile);
+
+// Edge voice names look like "en-IN-NeerjaNeural" / "hi-IN-MadhurNeural".
+const VOICE_ID_RE = /^[a-z]{2,3}-[A-Z]{2,4}-[A-Za-z]+Neural$/;
 
 const AUDIO_DIR = process.env.AUDIO_DIR || "./uploads/audio";
 const BASE_URL = process.env.BASE_URL || "http://localhost:5001";
@@ -82,6 +86,9 @@ async function generateVoiceover({
   pitch = 0.0,
   scriptId,
 }) {
+  if (!VOICE_ID_RE.test(String(voiceId || ""))) throw new Error("Invalid voice");
+  speed = Number(speed) || 1;
+  pitch = Number(pitch) || 0;
   if (!existsSync(AUDIO_DIR)) mkdirSync(AUDIO_DIR, { recursive: true });
   const filename = `vo_${scriptId}_${uuidv4()}.mp3`;
   const audioPath = path.join(AUDIO_DIR, filename);
@@ -91,8 +98,16 @@ async function generateVoiceover({
   await fs.writeFile(tmpTxt, text, "utf8");
   const edgeTTS = getEdgeTTSPath();
   try {
-    await execAsync(
-      `"${edgeTTS}" --voice "${voiceId}" --rate="${rateStr}" --pitch="${pitchStr}" --file "${tmpTxt}" --write-media "${audioPath}"`,
+    // execFile (no shell): arguments can't be interpreted as shell syntax
+    await execFileAsync(
+      edgeTTS,
+      [
+        "--voice", voiceId,
+        `--rate=${rateStr}`,
+        `--pitch=${pitchStr}`,
+        "--file", tmpTxt,
+        "--write-media", audioPath,
+      ],
       { timeout: 60000 },
     );
   } finally {
@@ -122,4 +137,4 @@ function listVoices(language) {
   return language ? VOICES[language] || [] : Object.values(VOICES).flat();
 }
 
-module.exports = { generateVoiceover, listVoices, VOICES };
+module.exports = { generateVoiceover, listVoices, VOICES, VOICE_ID_RE };

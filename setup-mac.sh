@@ -113,7 +113,11 @@ npm install
 info "Backend npm packages installed"
 
 if [ ! -f ".env" ]; then
-  cp .env.example .env
+  cp ../.env.example .env
+  # Fill in a random JWT signing secret (the server refuses to start without one)
+  SECRET=$(node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))")
+  sed -i '' "s/^JWT_SECRET=.*/JWT_SECRET=${SECRET}/" .env
+  info "Generated a random JWT_SECRET"
   warn ".env created from template. EDIT IT now:"
   warn "  • Set DB_PASSWORD to your MySQL root password"
   warn "  • Set ANTHROPIC_API_KEY for script auto-generation"

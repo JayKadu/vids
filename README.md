@@ -27,8 +27,9 @@ ffmpeg.
 7. [Configuration](#configuration)
 8. [Using the app](#using-the-app)
 9. [API reference](#api-reference)
-10. [Known gaps & gotchas](#known-gaps--gotchas)
-11. [Troubleshooting](#troubleshooting)
+10. [Security](#security)
+11. [Known gaps & gotchas](#known-gaps--gotchas)
+12. [Troubleshooting](#troubleshooting)
 
 ---
 
@@ -337,13 +338,14 @@ after what it adds and is meant to be run once.
 | --- | --- | --- |
 | `PORT` | `5001` | API port |
 | `DB_HOST` / `DB_PORT` / `DB_NAME` / `DB_USER` / `DB_PASSWORD` | `localhost` / `3306` / `vids` / `root` / — | MySQL connection. **Set `DB_PASSWORD`.** |
-| `JWT_SECRET` | — | **Change this** to a long random string. |
+| `JWT_SECRET` | — | **Required.** 32+ random characters. The API refuses to start if it's missing or a known placeholder, and refuses anything shorter than 32 characters in production. `setup-mac.sh` generates one. |
 | `JWT_EXPIRES_IN` | `7d` | Token lifetime |
 | `UPLOADS_DIR`, `SLIDES_DIR`, `AUDIO_DIR`, `VIDEOS_DIR` | `./uploads/...` | Where media is written |
 | `BASE_URL` | `http://localhost:5001` | Prefix for every media URL stored in the DB |
 | `FRONTEND_URL` | `http://localhost:3000` | CORS origin |
 | `ANTHROPIC_API_KEY` | — | Optional. Enables AI script generation & translation. |
 | `TTS_CONCURRENCY` / `RENDER_CONCURRENCY` / `IMPORT_CONCURRENCY` | `3` / `1` / `1` | Parallel background jobs per type |
+| `TRUST_PROXY` | unset | Set (e.g. `1`) only when the API is behind a reverse proxy, so rate limits see real client IPs |
 
 `frontend/.env.local`: `VITE_API_URL=http://localhost:5001/api`.
 In development, Vite also proxies `/api` and `/uploads` to the backend (`frontend/vite.config.js`).
@@ -443,6 +445,37 @@ Responses are shaped `{ success, data | message }`.
 | GET | `/health` (no `/api` prefix) | Health check |
 
 ---
+
+## Security
+
+- **Ownership.** Every project, slide, script, voiceover, overlay and video
+  endpoint checks that the record belongs to the logged-in user (through its
+  project). Other users' IDs return `404`, so they can't even be confirmed to
+  exist. Helpers live in `backend/src/middleware/ownership.js`.
+- **JWT secret.** Loaded once in `backend/src/config/jwt.js`; see
+  [Configuration](#configuration) for the startup rules.
+- **Rate limits** (`backend/src/middleware/security.js`, in memory, per process):
+
+  | Endpoint | Limit |
+  | --- | --- |
+  | `POST /api/auth/login` | 10 per 15 min per IP + email, 50 per 15 min per IP |
+  | `POST /api/auth/register` | 10 per hour per IP |
+  | `PUT /api/auth/password` | 10 per 15 min per user |
+
+  Over the limit, the API returns `429` with a `Retry-After` header.
+- **Headers.** `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`.
+  `Cross-Origin-Resource-Policy` is deliberately `cross-origin`, because the
+  frontend loads media from the API's origin.
+- **Uploaded and generated media** get random UUID names: PPTX, overlays,
+  music, audio, videos, and slide-image folders (`<projectId>_<uuid>/`). Old
+  slide images are deleted on re-import and when a project is deleted.
+- **No shell injection.** The TTS voice ID is checked against the Edge voice
+  name pattern and passed to `edge-tts` without a shell. Other ffmpeg arguments
+  are server-generated paths, clamped numbers or whitelisted values.
+
+**Still open:** `/uploads` is served without authentication. URLs are
+unguessable, but anyone who *has* a link (shared or leaked) can open it. Fixing
+that means signed URLs or an authenticated media route.
 
 ## Known gaps & gotchas
 
